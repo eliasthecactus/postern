@@ -150,7 +150,7 @@ async fn run(seed: u64) {
             break;
         }
         last = now;
-        // An app notices only after half a minute that a connection is dead, if nobody tells it.
+        // Now and then an app is not told that its connection is gone. It notices after ten quiet seconds.
         if round == 75 {
             for (who, mine) in all.iter().enumerate() {
                 eprintln!("{who}: {}", state(&people[who], &id).await);

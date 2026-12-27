@@ -21,6 +21,9 @@ use crate::{
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The server says something at least every 25 seconds.
 const SILENCE: Duration = Duration::from_secs(90);
+/// After this long without a word we say something ourselves. The system does not always tell a reader that
+/// the other side is gone, but it tells a writer.
+const NUDGE: Duration = Duration::from_secs(10);
 const PORT: u16 = 7443;
 
 /// Why the server did not do something, or why it could not be asked.
@@ -140,18 +143,28 @@ impl Link {
     }
 
     async fn hear(&mut self) -> Result<Say> {
+        let lost = || Error::Network("The connection to the server was lost.".into());
+        let mut quiet = Duration::ZERO;
         loop {
-            let message = tokio::time::timeout(SILENCE, self.socket.next()).await;
-            match message {
+            match tokio::time::timeout(NUDGE, self.socket.next()).await {
                 Ok(Some(Ok(Message::Text(text)))) => {
                     return serde_json::from_str(&text)
                         .map_err(|_| Error::Protocol("The server said something that makes no sense.".into()));
                 }
                 Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {
+                    quiet = Duration::ZERO;
                     // The answer to a ping is only written together with the next message, so push it out.
                     let _ = self.socket.flush().await;
                 }
-                _ => return Err(Error::Network("The connection to the server was lost.".into())),
+                Err(_) if quiet < SILENCE => {
+                    quiet += NUDGE;
+                    // A slow line may still be busy with what we said before. That is no reason to give up.
+                    let nudge = self.socket.send(Message::Ping(Vec::new().into()));
+                    if let Ok(Err(_)) = tokio::time::timeout(NUDGE, nudge).await {
+                        return Err(lost());
+                    }
+                }
+                _ => return Err(lost()),
             }
         }
     }
@@ -234,7 +247,64 @@ async fn check(core: &Core, at: (&str, u16), certificate: &[u8], problem: &str, 
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
     use super::*;
+
+    /// A connection that takes a few bytes and is gone then, without a word to those who read.
+    struct Gone {
+        takes: usize,
+    }
+
+    impl AsyncRead for Gone {
+        fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Gone {
+        fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            let left = self.takes.checked_sub(buf.len()).ok_or(io::ErrorKind::BrokenPipe)?;
+            self.takes = left;
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn link(takes: usize) -> Link {
+        let stream: BoxStream = Box::new(Gone { takes });
+        let side = tokio_tungstenite::tungstenite::protocol::Role::Client;
+        let socket = WebSocketStream::from_raw_socket(stream, side, None).await;
+        Link { socket, nonce: String::new(), count: 0, news: false, run: String::new(), list: None }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_is_gone_is_noticed_soon() {
+        // Enough for the question, but not for anything after it.
+        let start = tokio::time::Instant::now();
+        assert!(matches!(link(30).await.ask(Ask::Requests {}).await, Err(Fail::Lost(_))));
+        assert!(start.elapsed() < Duration::from_secs(12), "while waiting for an answer");
+        let start = tokio::time::Instant::now();
+        assert!(link(0).await.wait().await.is_err());
+        assert!(start.elapsed() < Duration::from_secs(12), "while waiting for news");
+        // Whoever takes everything and never answers is given up as well.
+        let start = tokio::time::Instant::now();
+        assert!(link(usize::MAX).await.wait().await.is_err());
+        assert!(start.elapsed() <= SILENCE + 2 * NUDGE, "with nobody there");
+    }
 
     #[test]
     fn addresses_are_read_as_people_type_them() {
