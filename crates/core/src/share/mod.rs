@@ -572,6 +572,9 @@ impl Core {
         let role = || -> Result<Role> {
             serde_json::from_value(params["role"].clone()).map_err(|_| Error::invalid("Choose a role."))
         };
+        if matches!(method, "share.create" | "share.join") && self.is_temporary() {
+            return Err(crate::state::needs_a_vault());
+        }
         match method {
             "share.states" => {
                 self.read(|_| Ok(()))?;

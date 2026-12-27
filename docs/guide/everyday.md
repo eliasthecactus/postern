@@ -13,7 +13,11 @@ Give the servers you use all day a star. They are on the start page, next to the
 ## Tabs and splits
 
 - **Split right** or **Split down** in the bar at the bottom puts another connection next to the current one. Desktops and terminals can share a tab.
-- Drag tabs to sort them. Right-click one for more, for example to move a pane into its own tab.
+- **Drag a tab** into the window, to the side where you want it. If it is the open tab, the one you used before goes to the other side.
+- **Drag the title of a pane** to another side, or up to the tabs to give it a tab of its own.
+- **Drag a connection** from the tree next to a session to open it there.
+- To reach another tab while you drag, rest on it for a moment. <kbd>Esc</kbd> stops.
+- Drag tabs along the bar to sort them. Right-click one for more.
 - A dot on a tab means that something new was printed there.
 - **Type into all panes of this tab** sends your keys to every terminal in the tab. Good for the same change on five servers, so look twice before you press Enter.
 
@@ -27,11 +31,23 @@ Text you type often, under **Settings › Snippets**. The clipboard icon at the 
 
 ## Passwords inside a session
 
-The key icon types the stored password, for `sudo` or a locked desktop. The menu next to it copies the user name, the password or the current one-time code. Copied passwords leave the clipboard after 30 seconds, and clipboard history tools are asked not to keep them.
+When `sudo` asks for your password, Postern offers to type it: click **Type it**, or press <kbd>⌘P</kbd> or <kbd>Ctrl+Shift+P</kbd>. It uses the password you signed in with, also if you typed it yourself. After signing in with a key, it uses the one stored with the connection, if there is one. It offers nothing when `sudo` wants the password of somebody else, and does not repeat one that was refused.
+
+**Settings › Sessions** can also make it type the password right away. Think about that one: [a server can fake the question](/security#passwords-for-sudo).
+
+The key icon types the password anywhere, for example into a locked desktop. The menu next to it copies the user name, the password or the current one-time code. Copied passwords leave the clipboard after 30 seconds, and clipboard history tools are asked not to keep them.
+
+## Without a vault
+
+**Connect without a vault** on the first screen opens Postern without a master password. Everything works, but nothing is written down: connections, logins and known servers are gone when you leave. That suits a quick look at a server, or somebody else's computer.
+
+**Save…** at the bottom left turns what you have so far into a vault, and your sessions go on.
 
 ## Locking
 
-Postern locks itself after 15 minutes without a key press or click, or right away with <kbd>⌘L</kbd> or <kbd>Ctrl+Shift+L</kbd>. Your sessions keep running behind the lock, but take no input until you are back.
+Postern locks itself after 15 minutes without a key press or click, or right away with <kbd>⌘L</kbd> or <kbd>Ctrl+Shift+L</kbd>. Your sessions keep running behind the lock, but take no input until you are back. If somebody opens another vault instead, they end.
+
+You can unlock with [Touch ID or Windows Hello](/security#touch-id-and-windows-hello) instead of the master password.
 
 ## Wake a computer
 

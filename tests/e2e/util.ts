@@ -1,6 +1,8 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
-const BRIDGE = "http://127.0.0.1:14310";
+/** Every group of tests has an engine of its own. */
+export const PORT = 14310 + Number(process.env.POSTERN_GROUP ?? 0) * 1000;
+const BRIDGE = `http://127.0.0.1:${PORT}`;
 export const PASSWORD = "correct horse battery";
 export const testbed = !!process.env.POSTERN_TESTBED;
 

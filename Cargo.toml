@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/devbridge", "crates/server", "crates/share", "src-tauri"]
-default-members = ["crates/core", "src-tauri"]
+members = ["crates/biometry", "crates/core", "crates/devbridge", "crates/server", "crates/share", "src-tauri"]
+default-members = ["crates/biometry", "crates/core", "src-tauri"]
 
 [workspace.package]
 version = "0.2.0"
@@ -12,6 +12,7 @@ repository = "https://github.com/eliasthecactus/postern"
 homepage = "https://eliasthecactus.github.io/postern/"
 
 [workspace.dependencies]
+postern-biometry = { path = "crates/biometry" }
 postern-core = { path = "crates/core" }
 postern-share = { path = "crates/share" }
 serde = { version = "1", features = ["derive"] }

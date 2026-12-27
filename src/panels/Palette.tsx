@@ -31,6 +31,7 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
   const doc = useStore((s) => s.doc);
   const tabs = useStore((s) => s.tabs);
   const views = useStore((s) => s.views);
+  const temporary = useStore((s) => !!s.status?.temporary);
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -93,14 +94,14 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
         ["Snippets", <ClipboardList key="i" size={15} />, () => setStore({ section: "snippets" })],
         ["Import and export", <Upload key="i" size={15} />, () => setStore({ section: "transfer" })],
         ["Settings", <Settings key="i" size={15} />, () => setStore({ section: "appearance" })],
-        ["Lock", <Lock key="i" size={15} />, () => void lock()],
+        [temporary ? "Leave" : "Lock", <Lock key="i" size={15} />, () => void lock()],
       ];
       for (const [label, icon, run] of actions) {
         if (q && label.toLowerCase().includes(q.toLowerCase())) found.push({ key: label, icon, label, tail: "", run });
       }
     }
     return found;
-  }, [query, doc, tabs, views, side]);
+  }, [query, doc, tabs, views, side, temporary]);
 
   const selected = Math.min(at, hits.length - 1);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scrolls when the selection moves

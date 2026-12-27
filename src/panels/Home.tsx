@@ -10,6 +10,7 @@ import { nodeMenu } from "./Sidebar";
 
 export function Home() {
   const doc = useStore((s) => s.doc);
+  const temporary = useStore((s) => !!s.status?.temporary);
   const [text, setText] = useState("");
   const quick = parseQuick(text);
   const favourites = useMemo(() => doc?.nodes.filter((n) => n.favorite && n.kind === "connection") ?? [], [doc]);
@@ -84,7 +85,11 @@ export function Home() {
         {!favourites.length && !recent.length && (
           <section>
             <h2>
-              {doc.nodes.length ? "Pick a connection on the left, or type an address above." : "Your vault is empty"}
+              {doc.nodes.length
+                ? "Pick a connection on the left, or type an address above."
+                : temporary
+                  ? "Type an address above to connect"
+                  : "Your vault is empty"}
             </h2>
             <div className="row">
               <Button onClick={() => createNode("connection")}>New connection</Button>

@@ -10,6 +10,8 @@ There is no recovery. Without the master password the vault stays closed, for yo
 
 Four or five random words are easier to type than `Tr0ub4dor&3`, and stronger.
 
+Only want to connect somewhere quickly? **Connect without a vault** needs no password and [saves nothing](/guide/everyday#without-a-vault).
+
 ## Connect right away
 
 The field on the start page takes an address: `root@web01`, `web01:2222`, or `rdp://dc01`. The same works everywhere with <kbd>⌘K</kbd> or <kbd>Ctrl+Shift+K</kbd>.

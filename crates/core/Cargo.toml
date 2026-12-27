@@ -13,6 +13,7 @@ default = ["sound"]
 sound = ["ironrdp-client/sound"]
 
 [dependencies]
+postern-biometry.workspace = true
 postern-share.workspace = true
 serde.workspace = true
 serde_json.workspace = true

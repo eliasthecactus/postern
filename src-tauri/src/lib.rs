@@ -2,7 +2,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use postern_core::{Clipboard, Core, Error, OpenRequest, Out, model::Protocol};
+use postern_core::{
+    Clipboard, Core, Error, OpenRequest, Out,
+    args::{self, Invocation, Parsed},
+    model::Protocol,
+};
 use serde_json::{Value, json};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
@@ -105,13 +109,47 @@ fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     MenuBuilder::new(app).items(&[&application, &edit, &window]).build()
 }
 
+/// Answers `--help` and mistakes in the terminal, without a window.
+fn command_line() -> Option<Invocation> {
+    let dir = std::env::current_dir().unwrap_or_default();
+    let given = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
+    let (text, code) = match args::parse(given, &dir) {
+        Ok(Parsed::Nothing) => return None,
+        Ok(Parsed::Do(invocation)) => return Some(invocation),
+        Ok(Parsed::Help) => (args::HELP.to_owned(), 0),
+        Ok(Parsed::Version) => (format!("Postern {}\n", env!("CARGO_PKG_VERSION")), 0),
+        Err(problem) => (format!("{problem}\nTry: postern --help\n"), 2),
+    };
+    // A program with a window has no console on Windows, unless it asks for the one it was started from.
+    #[cfg(windows)]
+    // SAFETY: takes no pointers, and failing is fine.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+    // Written by hand, since `print!` panics when nobody listens.
+    use std::io::Write;
+    let _ = if code == 0 {
+        std::io::stdout().write_all(text.as_bytes())
+    } else {
+        std::io::stderr().write_all(text.as_bytes())
+    };
+    std::process::exit(code)
+}
+
 pub fn run() {
+    let asked = command_line();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, given, dir| {
+            // The second process has checked these already.
+            if let Ok(Parsed::Do(invocation)) = args::parse(given.into_iter().skip(1), dir.as_ref())
+                && let Some(core) = app.try_state::<Engine>()
+            {
+                core.invoke(invocation);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
@@ -139,6 +177,9 @@ pub fn run() {
                 Clipboard::system(),
             );
             app.manage(core.clone());
+            if let Some(invocation) = asked {
+                core.invoke(invocation);
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(10)).await;

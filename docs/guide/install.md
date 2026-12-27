@@ -54,7 +54,7 @@ Postern looks for a new version when it starts and shows what is new. Nothing is
 Each update carries a signature that the app verifies before it installs anything. The key for it is not on GitHub's side of the download, so a swapped file is refused.
 
 - With the `.deb` and `.rpm` packages, the system asks for an administrator's password.
-- On macOS, the system may ask again whether Postern may use the keychain after an update, if you [unlock with this device](/security#unlock-with-this-device). That is a consequence of the missing Apple certificate.
+- On macOS, the system may ask again whether Postern may use the keychain after an update, if you let [this computer open the vault without asking](/security#this-computer-without-asking). That is a consequence of the missing Apple certificate.
 
 ## Check a download
 

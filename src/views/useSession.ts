@@ -34,7 +34,14 @@ export function useSession(view: View, handlers: Handlers) {
         if (state === "connected") {
           wasConnected = true;
           retries.delete(id);
-          patchView(id, { state, message: "", code: "", username: event.username ?? "", since: Date.now() / 1000 });
+          patchView(id, {
+            state,
+            message: "",
+            code: "",
+            username: event.username ?? "",
+            password: event.password ?? false,
+            since: Date.now() / 1000,
+          });
         } else if (state === "connecting") {
           patchView(id, { state, message });
         } else {

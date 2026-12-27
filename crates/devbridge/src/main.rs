@@ -17,7 +17,10 @@ use axum::{
     routing::{any, post},
 };
 use futures_util::{SinkExt, StreamExt};
-use postern_core::{Clipboard, Core, OpenRequest, Out};
+use postern_core::{
+    Clipboard, Core, OpenRequest, Out,
+    args::{self, Parsed},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -81,6 +84,17 @@ async fn rpc(
 ) -> Response {
     if *auth.token != *app.token {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // What a second start of the app hands to the first one.
+    if method == "dev.invoke" {
+        let given = params["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned));
+        return match args::parse(given, std::path::Path::new("/")) {
+            Ok(Parsed::Do(invocation)) => {
+                app.core.invoke(invocation);
+                Json(Value::Null).into_response()
+            }
+            other => (StatusCode::BAD_REQUEST, Json(json!({ "message": format!("{other:?}") }))).into_response(),
+        };
     }
     match app.core.call(&method, params).await {
         Ok(value) => Json(value).into_response(),

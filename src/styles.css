@@ -383,6 +383,7 @@ p.hint {
 
 .segmented {
   display: inline-flex;
+  align-self: flex-start;
   padding: 2px;
   gap: 2px;
   border-radius: 8px;
@@ -398,6 +399,13 @@ p.hint {
   color: var(--muted);
   font-weight: 550;
   white-space: nowrap;
+}
+.segmented.wide {
+  display: flex;
+  align-self: stretch;
+}
+.segmented.wide button {
+  flex: 1;
 }
 .segmented button:hover {
   color: var(--text);
@@ -527,6 +535,17 @@ p.hint {
   width: 8px;
   cursor: col-resize;
   z-index: 5;
+}
+.unsaved {
+  margin: 0 10px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-3);
+  color: var(--muted);
+  font-size: 12px;
 }
 .update-pill {
   margin: 0 10px 8px;
@@ -884,13 +903,19 @@ fieldset:disabled .textarea,
   background: var(--amber);
 }
 .drop-zone {
-  position: absolute;
+  position: fixed;
   z-index: 20;
   background: var(--amber-soft);
   border: 2px solid var(--amber);
   border-radius: 8px;
   pointer-events: none;
   transition: all 0.08s;
+}
+.drag-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 99;
+  cursor: grabbing;
 }
 .drag-ghost {
   position: fixed;
@@ -1022,6 +1047,14 @@ fieldset:disabled .textarea,
   border-radius: 9px;
   background: var(--bg-3);
   box-shadow: var(--shadow);
+}
+.find.offer {
+  gap: 8px;
+  padding-left: 12px;
+}
+.find.offer.below {
+  top: auto;
+  bottom: 12px;
 }
 .find .input {
   width: 210px;

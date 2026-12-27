@@ -17,6 +17,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { duration } from "../lib/format";
+import { keyHint } from "../lib/keys";
 import { dividers, type Rect, rects, resize, viewsIn } from "../lib/layout";
 import { toggleFullscreen } from "../lib/platform";
 import {
@@ -32,6 +33,7 @@ import {
   setStore,
   type Tab,
   toast,
+  typePassword,
   useStore,
   type View,
 } from "../lib/store";
@@ -44,6 +46,7 @@ import { RdpView } from "../views/RdpView";
 import { TerminalView } from "../views/TerminalView";
 import { TunnelView } from "../views/TunnelView";
 import { VncView } from "../views/VncView";
+import { dragSession } from "./drop";
 
 export const glowOf = (view?: View): Glow =>
   !view
@@ -68,6 +71,7 @@ export function Workspace() {
   const tabs = useStore((s) => s.tabs);
   const active = useStore((s) => s.active);
   const views = useStore((s) => s.views);
+  const drop = useStore((s) => s.drop);
   const box = useRef<HTMLDivElement>(null);
   const tab = tabs.find((t) => t.id === active);
   // The order must not follow the tabs: moving a node in the document would reset scroll positions.
@@ -94,7 +98,11 @@ export function Workspace() {
             }}
           >
             {split && visible && (
-              <div className="pane-head">
+              <div
+                className="pane-head"
+                title="Drag to move this pane"
+                onPointerDown={(e) => dragSession(e, view.node.name, { view: id })}
+              >
                 <Arch node={view.node} glow={glowOf(view)} />
                 <span className="name ellipsis grow">{view.node.name}</span>
                 <IconButton label="Close pane" small onClick={() => close([id])}>
@@ -111,6 +119,7 @@ export function Workspace() {
           </section>
         );
       })}
+      {drop?.box && <div className="drop-zone" style={drop.box} />}
       {tab && dividers(tab.layout).map((d) => <DividerHandle key={d.path} divider={d} tab={tab} box={box} />)}
     </div>
   );
@@ -232,10 +241,6 @@ export function StatusBar({ view }: { view: View }) {
   const ssh = node.protocol === "ssh" || node.protocol === "sftp";
   const label = { connecting: "Connecting", connected: "Connected", closed: "Closed", failed: "Failed" }[state];
   const splitTo = (side: "right" | "bottom") => setStore({ palette: { side } });
-  const typePassword = async () => {
-    await attempt(() => call("session.typePassword", { id: view.session }));
-    handles.get(view.id)?.focus();
-  };
   const typeClipboard = async () => {
     const text = await attempt(() => call<string>("clipboard.read"));
     if (text) handles.get(view.id)?.type?.(text);
@@ -271,8 +276,12 @@ export function StatusBar({ view }: { view: View }) {
           <Keyboard size={14} />
         </IconButton>
       )}
-      {live && (kind === "terminal" || screen) && node.id && (
-        <IconButton label="Type the stored password" small onClick={typePassword}>
+      {live && (kind === "terminal" || screen) && (node.id || view.password) && (
+        <IconButton
+          label={kind === "terminal" ? `Type the password (${keyHint("P")})` : "Type the stored password"}
+          small
+          onClick={() => typePassword(view.id)}
+        >
           <KeyRound size={14} />
         </IconButton>
       )}

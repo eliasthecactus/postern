@@ -20,6 +20,7 @@ import {
 import { type ReactNode, useEffect, useState } from "react";
 import { call, errorOf, inApp } from "../lib/bridge";
 import { duration, when } from "../lib/format";
+import { keyHint } from "../lib/keys";
 import { emptyLogin, newCredential, newProvider, PROTOCOLS, PROVIDERS } from "../lib/model";
 import { openLink, pickFile, pickFolder, pickSave } from "../lib/platform";
 import { mayEdit, nameOf } from "../lib/shares";
@@ -1159,6 +1160,21 @@ function Sessions({ title }: { title: Title }) {
         checked={ui.pasteWarning}
         onChange={(pasteWarning) => set({ pasteWarning })}
       />
+      <SelectField
+        label="When sudo asks for the password"
+        value={ui.sudo}
+        onChange={(v) => set({ sudo: v as UiSettings["sudo"] })}
+        options={[
+          { value: "offer", label: "Offer to type it" },
+          { value: "type", label: "Type it right away" },
+          { value: "off", label: "Do nothing" },
+        ]}
+        hint={
+          ui.sudo === "type"
+            ? "Convenient, but a server can print the same question to get the password without asking you. Choose this only if you trust all of them."
+            : `Uses the password you signed in with. ${keyHint("P")} types it.`
+        }
+      />
       <Switch
         label="Show which hosts answer"
         hint="Tries the port of every connection once a minute. Busy networks may see that as a port scan."
@@ -1249,62 +1265,93 @@ function Security({ settings, title }: { settings: SettingsType; title: Title })
           [0, "Never"],
         ].map(([v, label]) => ({ value: String(v), label: String(label) }))}
       />
-      <Switch
-        label="Unlock with this device"
-        checked={status?.deviceUnlock ?? false}
-        hint="Keeps the vault's key in the system keychain, so whoever can use your account on this computer can open the vault without the master password."
-        onChange={(enabled) =>
-          attempt(async () => {
-            await call("vault.deviceUnlock", { enabled });
-            await reloadStatus();
-          })
-        }
-      />
-      <div className="setting-group">
-        <h2>Master password</h2>
-        {form ? (
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void change();
-            }}
-          >
-            <TextField
-              label="Current password"
-              type="password"
-              autoFocus
-              value={form.current}
-              onChange={(current) => setForm({ ...form, current })}
-            />
-            <TextField
-              label="New password"
-              type="password"
-              value={form.next}
-              onChange={(next) => setForm({ ...form, next })}
-              hint={form.next ? strength(form.next).text : undefined}
-            />
-            <TextField
-              label="Repeat the new password"
-              type="password"
-              value={form.repeat}
-              onChange={(repeat) => setForm({ ...form, repeat })}
-            />
-            <p className="note">Older backups still open with the old password.</p>
-            <div className="row">
-              <Button onClick={() => setForm(null)}>Cancel</Button>
-              <Button type="submit" tone="primary" disabled={form.next.length < 10}>
-                Change it
+      {!status?.temporary && <QuickUnlock />}
+      {!status?.temporary && (
+        <div className="setting-group">
+          <h2>Master password</h2>
+          {form ? (
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void change();
+              }}
+            >
+              <TextField
+                label="Current password"
+                type="password"
+                autoFocus
+                value={form.current}
+                onChange={(current) => setForm({ ...form, current })}
+              />
+              <TextField
+                label="New password"
+                type="password"
+                value={form.next}
+                onChange={(next) => setForm({ ...form, next })}
+                hint={form.next ? strength(form.next).text : undefined}
+              />
+              <TextField
+                label="Repeat the new password"
+                type="password"
+                value={form.repeat}
+                onChange={(repeat) => setForm({ ...form, repeat })}
+              />
+              <p className="note">Older backups still open with the old password.</p>
+              <div className="row">
+                <Button onClick={() => setForm(null)}>Cancel</Button>
+                <Button type="submit" tone="primary" disabled={form.next.length < 10}>
+                  Change it
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <div>
+              <Button onClick={() => setForm({ current: "", next: "", repeat: "" })}>
+                Change the master password…
               </Button>
             </div>
-          </form>
-        ) : (
-          <div>
-            <Button onClick={() => setForm({ current: "", next: "", repeat: "" })}>Change the master password…</Button>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </>
+  );
+}
+
+const UNLOCK_HINTS = {
+  off: "Nothing is kept on this computer.",
+  device:
+    "The key is in the system keychain, and nobody is asked. Whoever can use your account on this computer can open the vault.",
+};
+
+function QuickUnlock() {
+  const status = useStore((s) => s.status);
+  const [busy, setBusy] = useState(false);
+  if (!status) return null;
+  const { biometry } = status;
+  const value = status.biometricUnlock ? "biometric" : status.deviceUnlock ? "device" : "off";
+  const change = async (how: string) => {
+    setBusy(true);
+    await attempt(() => call("vault.quickUnlock", { how }));
+    await reloadStatus();
+    setBusy(false);
+  };
+  return (
+    <SelectField
+      label="Open the vault with"
+      value={value}
+      onChange={(how) => !busy && void change(how)}
+      options={[
+        { value: "off", label: "The master password only" },
+        ...(biometry ? [{ value: "biometric", label: biometry }] : []),
+        { value: "device", label: "This computer, without asking" },
+      ]}
+      hint={
+        value === "biometric"
+          ? `The key is locked by this computer's security chip and opens after ${biometry} only. The master password always works too, and you need it once after ${biometry === "Touch ID" ? "fingerprints are added or removed" : "Windows Hello is set up again"}.`
+          : UNLOCK_HINTS[value]
+      }
+    />
   );
 }
 

@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
-import { api, PASSWORD } from "./util";
+import { api, PASSWORD, PORT } from "./util";
 
 // Ben has an engine of his own. The page belongs to the other person.
-const BEN = "http://127.0.0.1:14311";
+const BEN = `http://127.0.0.1:${PORT + 1}`;
 export const ben = <T = any>(method: string, params: object = {}) => api<T>(method, params, BEN);
 const started: ChildProcess[] = [];
 
@@ -32,7 +32,12 @@ export async function server(port: number, ...more: string[]): Promise<string> {
 }
 
 export const startBen = () =>
-  run("postern-devbridge", [], { POSTERN_DIR: mkdtempSync("target/e2e/ben-"), POSTERN_PORT: "14311" }, /bridge on/);
+  run(
+    "postern-devbridge",
+    [],
+    { POSTERN_DIR: mkdtempSync("target/e2e/ben-"), POSTERN_PORT: String(PORT + 1) },
+    /bridge on/,
+  );
 
 export async function emptyBen() {
   await ben("vault.lock");

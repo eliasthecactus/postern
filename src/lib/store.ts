@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { call, errorOf, inApp, listenToEngine } from "./bridge";
-import { type Layout, type Side, split, viewsIn, without } from "./layout";
+import { join, type Layout, opposite, type Side, split, viewsIn, without } from "./layout";
 import { merge } from "./merge";
 import { newNode, newPlatform, PLATFORMS, PROTOCOLS } from "./model";
 import { mayEdit, shareAt } from "./shares";
 import type {
   Doc,
+  Invocation,
   Node,
   PendingPrompt,
   PlatformKind,
@@ -18,6 +19,7 @@ import type {
   Transfer,
   UiSettings,
 } from "./types";
+import { serveWanted, takeInvocations } from "./wanted";
 
 export type ViewKind = "terminal" | "rdp" | "vnc" | "guacamole" | "files" | "tunnel";
 export type View = {
@@ -39,6 +41,8 @@ export type View = {
   forwards: Record<string, { state: "listening" | "failed"; port: number; message: string }>;
   /** Output arrived while the tab was in the background. */
   unread: boolean;
+  /** A password for `sudo` is at hand. */
+  password: boolean;
 };
 export type Tab = { id: string; layout: Layout; focus: string };
 export type Toast = { id: number; tone: "info" | "ok" | "bad"; text: string };
@@ -79,6 +83,7 @@ export const UI_DEFAULTS: UiSettings = {
   probeHosts: false,
   checkUpdates: true,
   commandAsControl: true,
+  sudo: "offer",
   sidebarWidth: 268,
   sidebarHidden: false,
   collapsed: [],
@@ -110,6 +115,12 @@ type State = {
   shares: Record<string, ShareState>;
   /** The dialog for sharing something, and the folder it was opened for. */
   sharing: { folder: Node | null } | null;
+  /** The file of the vault that the open sessions belong to. */
+  sessionsOf: string | null;
+  /** From the command line, and not done yet. */
+  wanted: Invocation[];
+  /** Where something that is being dragged would go. */
+  drop: { tab?: string; box?: React.CSSProperties } | null;
 };
 
 export const useStore = create<State>(() => ({
@@ -134,6 +145,9 @@ export const useStore = create<State>(() => ({
   asking: [],
   shares: {},
   sharing: null,
+  sessionsOf: null,
+  wanted: [],
+  drop: null,
 }));
 
 const { getState: get, setState: set } = useStore;
@@ -150,6 +164,7 @@ export type Handle = {
   find?: () => void;
   text?: () => string;
   keys?: (codes: string[]) => void;
+  password?: () => void | Promise<void>;
 };
 export const handles = new Map<string, Handle>();
 
@@ -194,7 +209,9 @@ export async function start() {
         // Sessions keep running behind the lock screen. Anything that shows vault contents goes away.
         get().question?.resolve(null);
         set((s) => ({
-          status: s.status && { ...s.status, unlocked: false },
+          ...(payload.ended && NO_SESSIONS),
+          ...(!payload.ended && { views: withoutPasswords(s.views) }),
+          status: s.status && { ...s.status, unlocked: false, temporary: false },
           doc: null,
           prompts: [],
           question: null,
@@ -207,6 +224,9 @@ export async function start() {
           shares: {},
           sharing: null,
         }));
+        break;
+      case "invocation":
+        void takeInvocations();
         break;
       case "prompt":
         set((s) => ({ prompts: [...s.prompts, payload] }));
@@ -254,9 +274,16 @@ export async function start() {
     }
   });
   const settings = await call<Settings>("settings.get");
-  set({ settings: { ...settings, ui: { ...UI_DEFAULTS, ...settings.ui } }, status: await call<Status>("app.status") });
-  if (get().status?.unlocked) await Promise.all([refresh(), loadShares()]);
+  set({ settings: { ...settings, ui: { ...UI_DEFAULTS, ...settings.ui } } });
+  await reloadStatus(false);
+  await takeInvocations();
 }
+
+/** The lock makes the engine forget what was typed to sign in. Saved passwords come back with the vault. */
+const withoutPasswords = (views: State["views"]) =>
+  Object.fromEntries(Object.entries(views).map(([id, v]) => [id, v.nodeId ? v : { ...v, password: false }]));
+
+const NO_SESSIONS = { tabs: [], active: null, views: {}, transfers: [], broadcast: false } satisfies Partial<State>;
 
 async function loadShares() {
   const before = get().shares;
@@ -295,9 +322,33 @@ export function refresh(): Promise<void> {
   return refreshing;
 }
 
-export async function reloadStatus() {
-  set({ status: await call<Status>("app.status") });
-  if (get().status?.unlocked) await Promise.all([refresh(), loadShares()]);
+export async function reloadStatus(serve = true) {
+  const status = await call<Status>("app.status");
+  set((s) => ({
+    status,
+    // The sessions belong to the vault that was open before. Whoever opens another one must not see them.
+    ...(s.status && status.owner !== s.status.owner && NO_SESSIONS),
+    ...(status.unlocked && { sessionsOf: status.temporary ? null : status.vaultPath }),
+  }));
+  if (status.unlocked) await Promise.all([refresh(), loadShares()]);
+  if (serve) await serveWanted();
+}
+
+/** For connections without a vault: everything works, nothing is written down. */
+export async function openTemporary(): Promise<boolean> {
+  const live = Object.values(get().views).filter((v) => v.state === "connected").length;
+  if (live) {
+    const answer = await ask({
+      title: live === 1 ? "End the session behind the lock?" : `End the ${live} sessions behind the lock?`,
+      message: "They belong to the locked vault, and nobody may see them without its password.",
+      confirm: "End and go on",
+      danger: true,
+    });
+    if (answer === null) return false;
+  }
+  const opened = await attempt(async () => (await call("vault.temporary"), true));
+  if (opened) await reloadStatus(false);
+  return !!opened;
 }
 
 export async function patchSettings(patch: Partial<Omit<Settings, "ui">> & { ui?: Partial<UiSettings> }) {
@@ -390,6 +441,7 @@ export async function open(entry: Node, { view, protocol, side }: OpenOptions = 
     attempt: 0,
     forwards: {},
     unread: false,
+    password: false,
   };
   set((s) => {
     const views = { ...s.views, [id]: created };
@@ -489,33 +541,75 @@ export const reconnect = (id: string) => {
   });
 };
 
-/** Moves a whole tab next to a pane of another tab. */
-export function dock(tabId: string, target: string, side: Side) {
-  set((s) => {
-    const moving = s.tabs.find((t) => t.id === tabId);
-    const into = s.tabs.find((t) => viewsIn(t.layout).includes(target));
-    if (!moving || !into || moving === into) return s;
-    const layout = split(into.layout, target, side, moving.layout);
-    const tabs = s.tabs
-      .filter((t) => t !== moving)
-      .map((t) => (t === into ? { ...t, layout, focus: moving.focus } : t));
-    return { tabs, active: into.id };
-  });
+/** What can be dragged around: a whole tab, or one pane of a split tab. */
+export type Moving = { tab: string } | { view: string };
+
+/** Takes it out of where it is. */
+function lift(tabs: Tab[], moving: Moving): { rest: Tab[]; from: Tab; layout: Layout; focus: string } | null {
+  if ("tab" in moving) {
+    const from = tabs.find((t) => t.id === moving.tab);
+    return from ? { rest: tabs.filter((t) => t !== from), from, layout: from.layout, focus: from.focus } : null;
+  }
+  const { view } = moving;
+  const from = tabs.find((t) => viewsIn(t.layout).includes(view));
+  if (!from) return null;
+  const left = without(from.layout, view);
+  const rest = left
+    ? tabs.map((t) => (t === from ? { ...t, layout: left, focus: t.focus === view ? viewsIn(left)[0] : t.focus } : t))
+    : tabs.filter((t) => t !== from);
+  return { rest, from, layout: { view }, focus: view };
 }
 
-/** Gives one pane of a split tab a tab of its own. */
-export function undock(view: string) {
-  set((s) => {
-    const from = s.tabs.find((t) => viewsIn(t.layout).includes(view));
-    const layout = from && without(from.layout, view);
-    if (!from || !layout) return s;
-    const at = s.tabs.indexOf(from);
-    // The tab may carry the id of the view that leaves, so the new one gets a fresh id.
-    const added: Tab = { id: crypto.randomUUID(), layout: { view }, focus: view };
-    const focus = from.focus === view ? viewsIn(layout)[0] : from.focus;
-    const tabs = s.tabs.map((t) => (t === from ? { ...from, layout, focus } : t)).toSpliced(at + 1, 0, added);
-    return { tabs, active: added.id };
-  });
+const focusSoon = (view: string) => requestAnimationFrame(() => handles.get(view)?.focus());
+
+/** Puts a tab or a pane next to another pane. */
+export function dock(moving: Moving, target: string, side: Side) {
+  const lifted = lift(get().tabs, moving);
+  const into = lifted?.rest.find((t) => viewsIn(t.layout).includes(target));
+  if (!lifted || !into) return;
+  const layout = split(into.layout, target, side, lifted.layout);
+  const tabs = lifted.rest.map((t) => (t === into ? { ...t, layout, focus: lifted.focus } : t));
+  set({ tabs, active: into.id });
+  focusSoon(lifted.focus);
+}
+
+// Most recent first, to know what was on the screen before the current tab.
+let visited: string[] = [];
+useStore.subscribe((s, before) => {
+  if (s.active && s.active !== before.active) visited = [s.active, ...visited.filter((id) => id !== s.active)];
+});
+
+/** Moves a tab to one side, with the tab that was open before it on the other. Alone, it asks what to put there. */
+export function splitOff(tabId: string, side: Side) {
+  const { tabs } = get();
+  const tab = tabs.find((t) => t.id === tabId);
+  if (!tab) return;
+  const at = tabs.indexOf(tab);
+  const seen = visited.flatMap((id) => tabs.find((t) => t.id === id && t !== tab) ?? []);
+  const other = seen[0] ?? tabs[at - 1] ?? tabs[at + 1];
+  if (!other) return set({ palette: { side: opposite(side) } });
+  const joined = { ...other, layout: join(other.layout, side, tab.layout), focus: tab.focus };
+  set({ tabs: tabs.filter((t) => t !== tab).map((t) => (t === other ? joined : t)), active: other.id });
+  focusSoon(tab.focus);
+}
+
+/** Gives one pane of a split tab a tab of its own: before another tab, at the end, or next to the old one. */
+export function undock(view: string, before?: string | null) {
+  const { tabs } = get();
+  const lifted = lift(tabs, { view });
+  if (!lifted) return;
+  // Alone in its tab, it only changes places.
+  if (!lifted.rest.some((t) => t.id === lifted.from.id)) {
+    if (before !== undefined) moveTab(lifted.from.id, before);
+    return;
+  }
+  // The old tab may carry the id of the view that leaves, so the new one gets a fresh id.
+  const added: Tab = { id: crypto.randomUUID(), layout: lifted.layout, focus: view };
+  const { rest } = lifted;
+  const next = before ? rest.findIndex((t) => t.id === before) : -1;
+  const at = before === undefined ? rest.findIndex((t) => t.id === lifted.from.id) + 1 : next < 0 ? rest.length : next;
+  set({ tabs: rest.toSpliced(at, 0, added), active: added.id });
+  focusSoon(view);
 }
 
 export function moveTab(id: string, before: string | null) {
@@ -664,6 +758,24 @@ export async function copyText(text: string, note = "Copied.") {
   if (await attempt(async () => (await call("clipboard.write", { text }), true))) toast(note, "ok");
 }
 
+/** Types the password that belongs to a session. A terminal checks first whether something asks for it. */
+export function typePassword(id: string) {
+  const handle = handles.get(id);
+  if (handle?.password) return void handle.password();
+  const session = get().views[id]?.session;
+  if (session) void attempt(() => call("session.typePassword", { id: session })).then(() => handle?.focus());
+}
+
 export async function lock() {
+  const { status, doc, views } = get();
+  if (status?.temporary && (doc?.nodes.length || Object.values(views).some((v) => v.state === "connected"))) {
+    const answer = await ask({
+      title: "Close without saving?",
+      message: "Your sessions end, and what you added here is gone. You can also save it as a vault first.",
+      confirm: "Close",
+      danger: true,
+    });
+    if (answer === null) return;
+  }
   await attempt(() => call("vault.lock"));
 }

@@ -227,10 +227,26 @@ export type Status = {
   vaultPath: string;
   vaultExists: boolean;
   unlocked: boolean;
+  /** Nothing in it is saved, because it was opened without a vault. */
+  temporary: boolean;
+  /** Changes when another vault is opened, which ends the sessions of the one before. */
+  owner: number;
   deviceUnlock: boolean;
+  /** "Touch ID" or "Windows Hello", when this computer has it. */
+  biometry: string | null;
+  biometricUnlock: boolean;
   recentVaults: string[];
   version: string;
   platform: string;
+};
+
+/** What was asked for on the command line. */
+export type Invocation = {
+  address: string | null;
+  open: string | null;
+  view: "sftp" | "tunnel" | null;
+  vault: string | null;
+  withoutVault: boolean;
 };
 
 export type UiSettings = {
@@ -247,6 +263,8 @@ export type UiSettings = {
   probeHosts: boolean;
   checkUpdates: boolean;
   commandAsControl: boolean;
+  /** What happens when `sudo` asks for a password that is known. */
+  sudo: "offer" | "type" | "off";
   sidebarWidth: number;
   sidebarHidden: boolean;
   collapsed: string[];
@@ -331,6 +349,8 @@ export type SessionEvent =
       message?: string;
       code?: string;
       username?: string;
+      /** A password for `sudo` is at hand. */
+      password?: boolean;
     }
   | { type: "banner" | "notice"; message: string }
   | { type: "exit"; status: number }

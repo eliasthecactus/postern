@@ -14,6 +14,7 @@ import {
   patchSettings,
   refreshPlatforms,
   setStore,
+  typePassword,
   ui,
   useStore,
   useUi,
@@ -72,6 +73,11 @@ function onShortcut(e: KeyboardEvent) {
     },
     e: () => {
       if (active) setStore({ palette: { side: "bottom" } });
+    },
+    p: () => {
+      const view = focusedView();
+      if (view?.kind === "terminal" && view.state === "connected" && (view.password || view.nodeId))
+        typePassword(view.id);
     },
     b: () => void patchSettings({ ui: { sidebarHidden: !ui().sidebarHidden } }),
     l: () => void lock(),
@@ -175,6 +181,7 @@ export function App() {
           <Tabs bare={settings.sidebarHidden} />
           <div
             className="grow"
+            data-sessions
             style={{ position: "relative", minHeight: 0, display: "flex", flexDirection: "column" }}
           >
             <Workspace />

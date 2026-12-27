@@ -11,13 +11,20 @@ export const viewsIn = (layout: Layout): string[] =>
 
 export function split(layout: Layout, target: string, side: Side, added: Layout): Layout {
   if ("view" in layout) {
-    if (layout.view !== target) return layout;
-    const dir = side === "left" || side === "right" ? "row" : "column";
-    const first = side === "left" || side === "top";
-    return { dir, ratio: 0.5, a: first ? added : layout, b: first ? layout : added };
+    return layout.view === target ? join(layout, side, added) : layout;
   }
   return { ...layout, a: split(layout.a, target, side, added), b: split(layout.b, target, side, added) };
 }
+
+/** Puts something beside a whole layout, whatever is in it. */
+export function join(layout: Layout, side: Side, added: Layout): Layout {
+  const dir = side === "left" || side === "right" ? "row" : "column";
+  const first = side === "left" || side === "top";
+  return { dir, ratio: 0.5, a: first ? added : layout, b: first ? layout : added };
+}
+
+export const opposite = (side: Side): Side =>
+  ({ left: "right", right: "left", top: "bottom", bottom: "top" })[side] as Side;
 
 /** `null` when the last view is gone. */
 export function without(layout: Layout, view: string): Layout | null {

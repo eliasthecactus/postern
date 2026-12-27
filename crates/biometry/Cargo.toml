@@ -1,0 +1,25 @@
+[package]
+name = "postern-biometry"
+description = "Keeps a key so that only Touch ID or Windows Hello gives it back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+sha2 = "0.11"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Security_Credentials",
+    "Security_Cryptography",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

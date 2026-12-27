@@ -222,3 +222,62 @@ async fn a_server_cannot_speak_as_postern() {
     }
     assert!(*rounds.lock().unwrap() <= 12, "the questions end");
 }
+
+const TEST_PASSWORD: &str = "a long test password";
+
+async fn shell(rig: &Rig) -> common::View {
+    let node = json!({ "name": "shell", "kind": "connection", "protocol": "local", "local": { "shell": "/bin/sh" } });
+    let id = rig.save("nodes", node).await;
+    let view = rig.open(json!({ "nodeId": id }));
+    view.connected().await;
+    view
+}
+
+/// Whoever sits at the lock screen can open a vault of their own. In 0.2.0 that led to the sessions behind the lock.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_of_a_locked_vault_end_when_another_one_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = json!({ "path": dir.path().join("mine.postern"), "name": "Mine", "password": "my own password" });
+    for (method, params) in [("vault.create", other), ("vault.temporary", json!({}))] {
+        let rig = Rig::new(answers(&[])).await;
+        let view = shell(&rig).await;
+
+        // The same vault leads back to them.
+        rig.call("vault.lock", json!({})).await;
+        rig.call("vault.unlock", json!({ "password": TEST_PASSWORD })).await;
+        view.type_text("echo still-$((40+2))\n").await;
+        view.until_text("still-42").await;
+
+        rig.call("vault.lock", json!({})).await;
+        let before = rig.call("app.status", json!({})).await["owner"].clone();
+        rig.call(method, params).await;
+        assert_ne!(rig.call("app.status", json!({})).await["owner"], before, "{method}: the window clears its tabs");
+        view.ended().await;
+        let typed = json!({ "id": view.id(), "enter": true });
+        assert!(rig.core.session(view.id()).is_err(), "{method}: the session is gone");
+        assert!(rig.core.call("session.typePassword", typed).await.is_err());
+    }
+}
+
+/// Nothing of a vault that was never saved may be left once it is closed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_without_a_vault_leaves_nothing() {
+    let rig = Rig::new(answers(&[])).await;
+    rig.call("vault.lock", json!({})).await;
+    rig.call("vault.temporary", json!({})).await;
+    let view = shell(&rig).await;
+    // Nothing that needs a file or a key works, and says why.
+    for (method, params) in [
+        ("vault.quickUnlock", json!({ "how": "device" })),
+        ("vault.quickUnlock", json!({ "how": "biometric" })),
+        ("share.create", json!({ "name": "x", "address": "https://127.0.0.1:1", "key": "x", "folder": null })),
+    ] {
+        assert!(rig.core.call(method, params).await.is_err(), "{method}");
+    }
+    rig.call("vault.lock", json!({})).await;
+    view.ended().await;
+    rig.call("vault.temporary", json!({})).await;
+    assert_eq!(rig.call("vault.snapshot", json!({})).await["nodes"], json!([]));
+}

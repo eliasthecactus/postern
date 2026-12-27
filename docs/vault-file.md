@@ -14,7 +14,7 @@ Everything is in one encrypted file. **Settings › Vault file** shows where, an
 |---|---|
 | `vault.postern` | The vault |
 | `vault-backups` | Older versions of it |
-| `settings.json` | Appearance and behaviour. No secrets. |
+| `settings.json` | Appearance and behaviour. No secrets, except a key for [Touch ID or Windows Hello](/security#touch-id-and-windows-hello), which only this computer can use. |
 | `logs` | Session logs, if you record any |
 
 ## Backups

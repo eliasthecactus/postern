@@ -15,6 +15,7 @@ crates/core/         the engine
    ├── platform/     guacamole, proxmox, vsphere
    ├── share/        shared vaults: merging, rules, the connection to the server
    └── net/          tcp, proxies, tls
+crates/biometry/     Touch ID (in Swift, Apple offers nothing else) and Windows Hello
 crates/share/        keys, invites and the signed list of members, for app and server
 crates/server/       postern-server
 crates/devbridge/    the engine behind a WebSocket, for tests
@@ -46,7 +47,7 @@ For VNC, the engine signs in to the server and then tells noVNC that no login is
 | `cargo test` | The engine alone, simulated PAM systems, and attacks that must fail |
 | `scripts/testbed.sh` | Containers with real servers: OpenSSH, xrdp, FreeRDP, TigerVNC, Telnet, proxies, OpenBao, Guacamole, VMware's vCenter simulator, and a stand-in for Proxmox |
 | `scripts/server-check.sh` | The server as a system service and as a container |
-| `npm run test:e2e` | The real interface with the real engine, in a browser |
+| `npm run test:e2e` | The real interface with the real engine, in a browser. `POSTERN_GROUP=1 npm run test:e2e tabs lock` runs some of them on their own ports, so several groups can go side by side. |
 | `tests/smoke` | The finished app on Linux, Windows and macOS |
 
 All of them run for every change. [CONTRIBUTING.md](https://github.com/eliasthecactus/postern/blob/main/CONTRIBUTING.md) has the commands.

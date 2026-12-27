@@ -233,14 +233,17 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
+  wide,
 }: {
   label: string;
   value: T;
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
+  /** Takes the whole width, with equal parts. */
+  wide?: boolean;
 }) {
   return (
-    <div className="segmented" role="group" aria-label={label}>
+    <div className={`segmented ${wide ? "wide" : ""}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
           {o.label}

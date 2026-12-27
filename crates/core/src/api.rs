@@ -56,7 +56,7 @@ impl Core {
             }
             "session.typePassword" => {
                 self.require_unlocked()?;
-                self.type_password(&p.text("id")?).await?;
+                self.type_password(&p.text("id")?, p.0["enter"] == true).await?;
                 done
             }
             "session.input" => {
@@ -112,6 +112,7 @@ impl Core {
                 self.touch();
                 done
             }
+            "app.invocations" => Ok(serde_json::to_value(self.take_invocations())?),
             "settings.get" => Ok(serde_json::to_value(self.settings())?),
             "settings.set" => {
                 let patch: serde_json::Map<String, Value> = p.get("patch")?;
@@ -141,6 +142,20 @@ impl Core {
                 self.follow_shares();
                 done
             }
+            "vault.unlockBiometry" => {
+                self.unlock_with_biometry()?;
+                self.follow_shares();
+                done
+            }
+            "vault.temporary" => {
+                self.open_temporary()?;
+                done
+            }
+            "vault.keep" => {
+                let password = Secret::new(p.text("password")?);
+                self.keep_vault(p.get("path")?, &p.text("name")?, password.expose())?;
+                done
+            }
             "vault.lock" => {
                 self.lock();
                 done
@@ -154,8 +169,8 @@ impl Core {
                 self.change_password(current.expose(), new.expose())?;
                 done
             }
-            "vault.deviceUnlock" => {
-                self.set_device_unlock(p.get("enabled")?)?;
+            "vault.quickUnlock" => {
+                self.set_quick_unlock(&p.text("how")?)?;
                 done
             }
             "vault.snapshot" => self.snapshot(),

@@ -1,14 +1,13 @@
 import { Copy, Home, PanelLeftOpen, PanelRight, Plus, RefreshCw, SquareSplitHorizontal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { keyHint } from "../lib/keys";
-import { rects, type Side, sideAt, viewsIn } from "../lib/layout";
+import { rects, viewsIn } from "../lib/layout";
 import {
   activate,
   close,
   closeTab,
   dock,
   getStore,
-  moveTab,
   open,
   patchSettings,
   reconnect,
@@ -17,60 +16,22 @@ import {
   undock,
   useStore,
 } from "../lib/store";
-import { startDrag, under } from "../ui/drag";
 import { Arch, IconButton } from "../ui/kit";
 import { openMenu } from "../ui/menu";
+import { dragSession } from "./drop";
 import { glowOf } from "./Workspace";
-
-type Target = { kind: "tab"; id: string | null } | { kind: "pane"; id: string; side: Side; box: React.CSSProperties };
-
-/** The half of a pane a dragged tab would take. */
-function dropBox(pane: DOMRect, side: Side): React.CSSProperties {
-  const half = {
-    left: { width: pane.width / 2 },
-    right: { left: pane.left + pane.width / 2, width: pane.width / 2 },
-    top: { height: pane.height / 2 },
-    bottom: { top: pane.top + pane.height / 2, height: pane.height / 2 },
-  }[side];
-  return { position: "fixed", left: pane.left, top: pane.top, width: pane.width, height: pane.height, ...half };
-}
 
 export function Tabs({ bare }: { bare: boolean }) {
   const tabs = useStore((s) => s.tabs);
   const active = useStore((s) => s.active);
   const views = useStore((s) => s.views);
-  const [target, setTarget] = useState<Target | null>(null);
+  const drop = useStore((s) => s.drop);
   const strip = useRef<HTMLDivElement>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the active tab changes
   useEffect(() => {
     strip.current?.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active]);
-
-  const drag = (e: React.PointerEvent, tab: Tab, name: string) => {
-    if ((e.target as HTMLElement).closest("button")) return;
-    let current: Target | null = null;
-    startDrag(e, {
-      label: name,
-      onMove(x, y) {
-        const over = under(x, y, "tab");
-        const pane = under(x, y, "pane");
-        if (over) current = { kind: "tab", id: over.dataset.tab! };
-        else if (under(x, y, "tabs")) current = { kind: "tab", id: null };
-        else if (pane && !viewsIn(tab.layout).includes(pane.dataset.pane!)) {
-          const box = pane.getBoundingClientRect();
-          const side = sideAt(x - box.left, y - box.top, box.width, box.height);
-          current = { kind: "pane", id: pane.dataset.pane!, side, box: dropBox(box, side) };
-        } else current = null;
-        setTarget(current);
-      },
-      onDrop() {
-        if (current?.kind === "tab") moveTab(tab.id, current.id);
-        if (current?.kind === "pane") dock(tab.id, current.id, current.side);
-      },
-      onEnd: () => setTarget(null),
-    });
-  };
 
   const menu = (e: React.MouseEvent, tab: Tab) => {
     const view = views[tab.focus];
@@ -90,9 +51,18 @@ export function Tabs({ bare }: { bare: boolean }) {
           icon: <PanelRight size={14} />,
           run: () => {
             const into = getStore().tabs.find((t) => t.id === active);
-            if (into) dock(tab.id, into.focus, "right");
+            if (into) dock({ tab: tab.id }, into.focus, "right");
           },
         },
+      {
+        label: "Split right",
+        icon: <PanelRight size={14} />,
+        hint: tab.id === active ? keyHint("D") : undefined,
+        run: () => {
+          activate(tab.id);
+          setStore({ palette: { side: "right" } });
+        },
+      },
       rects(tab.layout).size > 1 && {
         label: "Move this pane to its own tab",
         icon: <SquareSplitHorizontal size={14} />,
@@ -139,7 +109,7 @@ export function Tabs({ bare }: { bare: boolean }) {
               aria-selected={tab.id === active}
               tabIndex={0}
               title={names}
-              className={`tab ${tab.id === active ? "active" : ""} ${target?.kind === "tab" && target.id === tab.id ? "drop" : ""}`}
+              className={`tab ${tab.id === active ? "active" : ""} ${drop?.tab === tab.id ? "drop" : ""}`}
               onClick={() => activate(tab.id)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") activate(tab.id);
@@ -147,7 +117,7 @@ export function Tabs({ bare }: { bare: boolean }) {
               onAuxClick={(e) => {
                 if (e.button === 1) void closeTab(tab.id);
               }}
-              onPointerDown={(e) => drag(e, tab, names)}
+              onPointerDown={(e) => dragSession(e, names, { tab: tab.id })}
               onContextMenu={(e) => menu(e, tab)}
             >
               <Arch node={view.node} glow={glowOf(view)} />
@@ -173,7 +143,6 @@ export function Tabs({ bare }: { bare: boolean }) {
         </IconButton>
       </span>
       <span className="drag" data-tauri-drag-region />
-      {target?.kind === "pane" && <div className="drop-zone" style={target.box} />}
     </div>
   );
 }

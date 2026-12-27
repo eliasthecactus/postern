@@ -24,6 +24,9 @@ RC
     touch -d "2026-12-$day 03:15" "/home/demo/backups/shop-2026-12-$day.tar.zst"
   done
   : > /etc/motd
+  # Asks every time, so that each test sees the question.
+  printf 'Defaults timestamp_timeout=0\ndemo ALL=(ALL) ALL\n' > /etc/sudoers.d/demo
+  chmod 440 /etc/sudoers.d/demo
   chown -R demo:demo /home/demo
   chmod 700 /home/demo/.ssh
 
