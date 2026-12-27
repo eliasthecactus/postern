@@ -5253,7 +5253,7 @@ dependencies = [
 
 [[package]]
 name = "postern"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postern-core",
  "serde_json",
@@ -5272,7 +5272,7 @@ dependencies = [
 
 [[package]]
 name = "postern-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -5333,7 +5333,7 @@ dependencies = [
 
 [[package]]
 name = "postern-devbridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -5346,7 +5346,7 @@ dependencies = [
 
 [[package]]
 name = "postern-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -5371,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "postern-share"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",

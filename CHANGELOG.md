@@ -1,8 +1,10 @@
 # Changelog
 
-Versions follow [Semantic Versioning](https://semver.org). A new major version means that an older Postern cannot open the vault any more.
+Versions follow [Semantic Versioning](https://semver.org). A new major version means that an older Postern cannot open the vault any more. As long as the first number is 0, this can happen with the second one too.
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-27
 
 **Update all your computers.** A vault with something shared or a platform in it cannot be opened with 0.1.0 any more.
 
