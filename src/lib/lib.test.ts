@@ -1,10 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { scancode, shortcut } from "./keys";
-import { dividers, type Layout, rects, resize, sideAt, split, viewsIn, without } from "./layout";
+import { dividers, join, type Layout, opposite, rects, resize, sideAt, split, viewsIn, without } from "./layout";
 import { inheritedFrom, newNode } from "./model";
 import { parseQuick } from "./quick";
+import { choose, isTrusted, searchable, useSecrets } from "./secrets";
+import { sudoAsks, Typed } from "./sudo";
 import { orderAt, pathOf, visibleRows } from "./tree";
-import type { Doc, Node } from "./types";
+import type { Doc, Node, Provider } from "./types";
+import { named } from "./wanted";
 
 const node = (id: string, parent: string | null, more: Partial<Node> = {}): Node => ({
   ...newNode(more.kind ?? "connection", parent),
@@ -19,6 +22,23 @@ const nodes = [
   node("db", "rack", { host: "10.0.0.6", order: 1 }),
   node("lost", "gone", { order: 9 }),
 ];
+
+describe("what is typed", () => {
+  test("goes to a server from a shared vault only after someone turned to it, and to no other address", () => {
+    const shared = { id: "p", share: "team", updatedAt: 1 } as Provider;
+    const trusted = (p: Provider) => isTrusted(p, useSecrets.getState().chosen);
+    expect(trusted({ ...shared, share: null })).toBe(true);
+    expect(trusted(shared)).toBe(false);
+    choose(shared);
+    expect(trusted(shared)).toBe(true);
+    expect(trusted({ ...shared, updatedAt: 2 })).toBe(false);
+  });
+
+  test("stays here when it could be an address with a password", () => {
+    expect(["alice:secret@web01", "ssh://web01", "CORP\\alice", "a"].some(searchable)).toBe(false);
+    expect(searchable("web01")).toBe(true);
+  });
+});
 
 describe("tree", () => {
   test("shows children in order and hides collapsed folders", () => {
@@ -75,6 +95,11 @@ describe("layout", () => {
     expect(without(three, "c")).toEqual(two);
     expect(without({ view: "a" }, "a")).toBeNull();
   });
+  test("something goes beside everything", () => {
+    const all = join(two, "top", { view: "c" });
+    expect(rects(all).get("c")).toEqual({ x: 0, y: 0, w: 1, h: 0.5 });
+    expect(viewsIn(join(two, opposite("top"), { view: "c" }))).toEqual(["a", "b", "c"]);
+  });
   test("dividers stay within reach", () => {
     expect((resize(two, "", 0.01) as Extract<Layout, { dir: string }>).ratio).toBe(0.1);
   });
@@ -96,6 +121,12 @@ describe("quick connect", () => {
     expect(brief("[fe80::1]:22")).toEqual(["ssh", "", "fe80::1", null]);
     expect(brief("2001:db8::7")).toEqual(["ssh", "", "2001:db8::7", null]);
     expect(parseQuick("https://nas.local/login")?.web.url).toBe("https://nas.local/login");
+  });
+  test("the command line may name a host, and a password in an address is dropped", () => {
+    expect(parseQuick("web", true)?.host).toBe("web");
+    expect(parseQuick("two words", true)).toBeNull();
+    expect(brief("ssh://root:secret@web:2222")).toEqual(["ssh", "root", "web", 2222]);
+    expect(JSON.stringify(parseQuick("root:secret@web.local"))).not.toContain("secret");
   });
   test("leaves searches and nonsense alone", () => {
     for (const text of ["", "web", "web server", "file:///etc/passwd", "host:99999", "javascript://x"]) {
@@ -126,5 +157,63 @@ describe("keys", () => {
     expect(shortcut(press({ metaKey: true }), true)).toBe("k");
     expect(shortcut(press({ metaKey: true, shiftKey: true }), true)).toBe("shift+k");
     expect(shortcut(press({ ctrlKey: true }), true)).toBeNull();
+    expect(shortcut({ ...press({ metaKey: true }), code: "Enter" }, true)).toBe("enter");
   });
+});
+
+describe("sudo", () => {
+  test("its question is recognised in several languages", () => {
+    for (const line of [
+      "[sudo] password for demo: ",
+      "[sudo] Passwort für demo: ",
+      "[sudo] Mot de passe de demo : ",
+      "[sudo] demo 的密码：",
+    ])
+      expect(sudoAsks(line, "", "demo"), line).toBe("sure");
+    expect(sudoAsks("[sudo] password for alice: ", "", "CORP\\alice")).toBe("sure");
+  });
+  test("a question that names nobody is only offered", () => {
+    expect(sudoAsks("[sudo: authenticate] Password: ", "", "demo")).toBe("maybe");
+    expect(sudoAsks("Password:", "demo@mac ~ % sudo ls", "demo")).toBe("maybe");
+  });
+  test("other people and other programs are left alone", () => {
+    for (const [line, before] of [
+      ["[sudo] password for root: ", ""],
+      ["[sudo] password for demo2: ", ""],
+      ["[sudo] password for demo: x", ""],
+      ["echo [sudo] password for demo: ", ""],
+      ["Password:", "$ su -"],
+      ["Password:", ""],
+      ["$ ", "[sudo] password for demo: "],
+    ])
+      expect(sudoAsks(line, before, "demo"), line).toBeNull();
+    expect(sudoAsks("[sudo] password for demo: ", "", "")).toBeNull();
+  });
+  test("a password goes out once per command", () => {
+    const typed = new Typed();
+    expect(typed.fresh(0)).toBe(false);
+    typed.add("sudo ls\r", false, 1000);
+    expect(typed.fresh(2000)).toBe(true);
+    expect(typed.fresh(60_000)).toBe(false);
+    typed.use();
+    expect(typed.clean).toBe(false);
+    // The user answers the second question by hand, and that is no new command.
+    typed.add("guess\r", true, 3000);
+    expect(typed.clean).toBe(false);
+    typed.add("sudo ls\r", false, 4000);
+    expect(typed.fresh(4001)).toBe(true);
+    typed.add("ab");
+    expect(typed.clean).toBe(false);
+    typed.add("\x7f\x7f");
+    expect(typed.clean).toBe(true);
+  });
+});
+
+test("connections are found by name or by folder and name", () => {
+  const more = [...nodes, node("db2", null, { name: "db" })];
+  expect(named(more, "WEB").map((n) => n.id)).toEqual(["web"]);
+  expect(named(more, "rack/db").map((n) => n.id)).toEqual(["db"]);
+  // The one at the top has exactly this path. The other needs its folder.
+  expect(named(more, "db").map((n) => n.id)).toEqual(["db2"]);
+  expect(named(more, "rack")).toEqual([]);
 });

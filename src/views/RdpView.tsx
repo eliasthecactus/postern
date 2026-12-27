@@ -9,7 +9,7 @@ const POINTER = 2;
 const HEADER = 12;
 
 /** Keys that reach the app instead of the remote desktop. Everything else on the modifier goes through. */
-export const APP_KEYS = new Set(["k", "w", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+export const APP_KEYS = new Set(["enter", "k", "w", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
 type InputEvent = Record<string, unknown> & { k: string };
 

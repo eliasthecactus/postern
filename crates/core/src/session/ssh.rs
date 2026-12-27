@@ -24,6 +24,7 @@ use super::{Input, Session, forward};
 use crate::{
     error::{Error, Result},
     model::*,
+    pam::Proxied,
     prompt::Field,
     secret::Secret,
     state::Core,
@@ -40,6 +41,9 @@ pub struct SshConn {
     /// Remote forwards: the port the server listens on, and where its connections go.
     pub(super) remote: RemoteForwards,
     pub username: String,
+    /// The password that the server accepted, to answer `sudo` with. Empty after a sign-in with a key, and
+    /// forgotten when the vault is locked.
+    pub(super) password: Mutex<Secret>,
     /// The PAM check-out goes back when the last tab lets go of the connection.
     _lease: Option<crate::pam::Lease>,
 }
@@ -237,6 +241,11 @@ impl Core {
         if let Some(conn) = self.ssh_alive(node) {
             return Ok(conn);
         }
+        let (target, given) = match self.through_proxy(node, session).await? {
+            Some(Proxied { node, resolved, user }) => (Cow::Owned(node), Some((resolved, user))),
+            None => (Cow::Borrowed(node), None),
+        };
+        let node: &Node = &target;
         let port = node.port_or_default();
         // Boxed because dialling through a jump host comes back here.
         let stream = Box::pin(self.dial(node, &node.host, port, session, depth)).await?;
@@ -262,7 +271,10 @@ impl Core {
             other => other,
         })?;
 
-        let resolved = self.resolve_login(node, session).await?;
+        let (resolved, behind) = match given {
+            Some((resolved, user)) => (resolved, Some(user)),
+            None => (self.resolve_login(node, session).await?, None),
+        };
         let mut login = resolved.login;
         if login.username.is_empty() {
             let field = vec![Field::text("username", "User name", "")];
@@ -270,11 +282,17 @@ impl Core {
             login.username =
                 self.prompter.fields(session, &title, "", field).await?.remove("username").unwrap_or_default();
         }
-        if let Err(e) = self.authenticate(&mut handle, node, &login, session).await {
-            let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-            return Err(e);
-        }
-        let conn = Arc::new(SshConn { handle, remote, username: login.username.clone(), _lease: resolved.lease });
+        let password = match self.authenticate(&mut handle, node, &login, session).await {
+            // The one for the proxy is no answer to `sudo` on the server behind it.
+            Ok(_) if behind.is_some() => Mutex::default(),
+            Ok(password) => Mutex::new(password),
+            Err(e) => {
+                let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+                return Err(e);
+            }
+        };
+        let username = behind.unwrap_or(login.username);
+        let conn = Arc::new(SshConn { handle, remote, username, password, _lease: resolved.lease });
         if !node.id.is_empty() {
             let mut connections = self.connections.lock().unwrap();
             connections.retain(|_, c| c.strong_count() > 0);
@@ -283,17 +301,18 @@ impl Core {
         Ok(conn)
     }
 
+    /// Signs in, and returns the password if that is what the server let us in with.
     async fn authenticate(
         &self,
         handle: &mut Handle<Client>,
         node: &Node,
         login: &Login,
         session: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<Secret> {
         let user = login.username.as_str();
         // Asking with "none" first is how a client learns which methods the server wants.
         let mut methods = match handle.authenticate_none(user).await? {
-            AuthResult::Success => return Ok(()),
+            AuthResult::Success => return Ok(Secret::default()),
             AuthResult::Failure { remaining_methods, .. } => remaining_methods,
         };
         let mut tried: Vec<&str> = Vec::new();
@@ -306,7 +325,7 @@ impl Core {
                 let key = self.decode_key(text, &login.passphrase, node, session).await?;
                 let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
                 if accepted(handle.authenticate_publickey(user, key).await?, &mut methods) {
-                    return Ok(());
+                    return Ok(Secret::default());
                 }
             }
             let nothing_set = login.private_key.is_empty() && login.password.is_empty();
@@ -322,7 +341,7 @@ impl Core {
                             let result = handle.authenticate_publickey_with(user, key, hash, &mut agent).await;
                             let result = result.map_err(|e| Error::Auth(format!("SSH agent: {e}")))?;
                             if accepted(result, &mut methods) {
-                                return Ok(());
+                                return Ok(Secret::default());
                             }
                         }
                     }
@@ -351,15 +370,16 @@ impl Core {
                     tried.push("password");
                 }
                 if accepted(handle.authenticate_password(user, password.expose()).await?, &mut methods) {
-                    return Ok(());
+                    return Ok(password);
                 }
             }
             if methods.contains(&MethodKind::KeyboardInteractive) {
                 if !tried.contains(&"keyboard-interactive") {
                     tried.push("keyboard-interactive");
                 }
-                if self.keyboard_interactive(handle, node, login, &password, session, &mut methods).await? {
-                    return Ok(());
+                let used = self.keyboard_interactive(handle, node, login, &password, session, &mut methods).await?;
+                if let Some(password) = used {
+                    return Ok(password);
                 }
             }
             if !methods.contains(&MethodKind::Password) && !methods.contains(&MethodKind::KeyboardInteractive) {
@@ -385,15 +405,15 @@ impl Core {
         password: &Secret,
         session: Option<&str>,
         methods: &mut MethodSet,
-    ) -> Result<bool> {
+    ) -> Result<Option<Secret>> {
         let mut reply = handle.authenticate_keyboard_interactive_start(login.username.as_str(), None).await?;
-        let mut password_used = false;
+        let mut used = Secret::default();
         for _ in 0..MAX_ROUNDS {
             let (name, instructions, prompts) = match reply {
-                Kbd::Success => return Ok(true),
+                Kbd::Success => return Ok(Some(used)),
                 Kbd::Failure { remaining_methods, .. } => {
                     *methods = remaining_methods;
-                    return Ok(false);
+                    return Ok(None);
                 }
                 Kbd::InfoRequest { name, instructions, prompts } => (name, instructions, prompts),
             };
@@ -406,8 +426,8 @@ impl Core {
                 let wants_code = ["code", "otp", "token", "verification", "authenticator", "one-time"];
                 if wants_code.iter().any(|w| text.contains(w)) {
                     *answer = login.totp.some().and_then(|seed| Totp::parse(seed).ok()).map(|t| t.now());
-                } else if text.contains("password") && !password.is_empty() && !password_used {
-                    password_used = true;
+                } else if text.contains("password") && !password.is_empty() && used.is_empty() {
+                    used = password.clone();
                     *answer = Some(password.expose().to_owned());
                 }
             }
@@ -417,6 +437,7 @@ impl Core {
                     .enumerate()
                     .filter(|(i, _)| answers[*i].is_none())
                     .map(|(i, p)| Field {
+                        options: vec![],
                         name: i.to_string(),
                         label: remote_text(&p.prompt, 100).trim_end_matches(':').to_owned(),
                         secret: !p.echo,
@@ -430,9 +451,11 @@ impl Core {
                 let message = if said.is_empty() { said } else { format!("The server says: \"{said}\"") };
                 let typed = self.prompter.fields(session, &title, &message, fields).await?;
                 for (i, value) in typed {
-                    if let Some(slot) = i.parse::<usize>().ok().and_then(|i| answers.get_mut(i)) {
-                        *slot = Some(value);
+                    let Some(i) = i.parse::<usize>().ok().filter(|i| *i < answers.len()) else { continue };
+                    if !prompts[i].echo && prompts[i].prompt.trim().eq_ignore_ascii_case("password:") {
+                        used = value.as_str().into();
                     }
+                    answers[i] = Some(value);
                 }
             }
             let answers = answers.into_iter().map(Option::unwrap_or_default).collect();

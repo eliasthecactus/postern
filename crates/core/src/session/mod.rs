@@ -25,6 +25,7 @@ use crate::{
     model::*,
     net::{self, BoxStream},
     platform,
+    secret::Secret,
     state::Core,
 };
 
@@ -100,12 +101,29 @@ impl Session {
     }
 
     pub(crate) fn connected(&self, core: &Core, username: &str) {
-        self.event(json!({ "type": "status", "state": "connected", "username": username }));
+        // The vault may have been locked while the server was still thinking about the login.
+        if !core.is_unlocked() {
+            self.forget_password();
+        }
+        let password = self.accepted_password().is_some() || core.has_password(&self.node);
+        self.event(json!({ "type": "status", "state": "connected", "username": username, "password": password }));
         *self.history.lock().unwrap() = Some(core.record_start(&self.node, username));
         if self.node.terminal.log_session
             && let Err(e) = self.open_log(core)
         {
             self.event(json!({ "type": "notice", "message": format!("The session log could not be opened: {e}") }));
+        }
+    }
+
+    /// The password that opened this very session. Its server has seen it already.
+    fn accepted_password(&self) -> Option<Secret> {
+        let password = self.ssh.get()?.password.lock().unwrap().clone();
+        (!password.is_empty()).then_some(password)
+    }
+
+    pub(crate) fn forget_password(&self) {
+        if let Some(conn) = self.ssh.get() {
+            *conn.password.lock().unwrap() = Secret::default();
         }
     }
 
@@ -190,11 +208,25 @@ impl Core {
         session.send(Input::Bytes(bytes)).await
     }
 
-    /// Types the stored password into a session, for `sudo` prompts and remote lock screens.
-    pub async fn type_password(self: &Arc<Self>, id: &str) -> Result<()> {
+    /// Whether a password is at hand for `sudo` without asking for one first.
+    fn has_password(&self, node: &Node) -> bool {
+        self.effective_auth(node).is_ok_and(|auth| match &auth {
+            Auth::Pam { .. } => true,
+            Auth::Saved { credential_id } => {
+                matches!(self.credential_login(credential_id), Ok(CredentialSource::Pam { .. }))
+                    || self.is_silent(&auth).unwrap_or(false)
+            }
+            _ => self.is_silent(&auth).unwrap_or(false),
+        })
+    }
+
+    /// Types the password into a session, for `sudo` prompts and remote lock screens.
+    pub async fn type_password(self: &Arc<Self>, id: &str, enter: bool) -> Result<()> {
         let session = self.session(id)?;
-        let resolved = self.resolve_login(&session.node, Some(id)).await?;
-        let password = resolved.login.password;
+        let password = match session.accepted_password() {
+            Some(password) => password,
+            None => self.resolve_login(&session.node, Some(id)).await?.login.password,
+        };
         let Some(text) = password.some() else {
             return Err(Error::NotFound("A stored password".into()));
         };
@@ -209,7 +241,7 @@ impl Core {
             }
             Protocol::Proxmox if session.draws() => Input::Bytes(text.chars().flat_map(vnc::key_press).collect()),
             Protocol::Vnc => Input::Bytes(text.chars().flat_map(vnc::key_press).collect()),
-            _ => Input::Bytes(text.as_bytes().to_vec()),
+            _ => Input::Bytes([text.as_bytes(), if enter { b"\r" } else { b"" }].concat()),
         };
         session.send(input).await
     }
@@ -267,12 +299,12 @@ impl Core {
 
     /// A loopback port that leads to the target through the node's jump host or proxy, for clients
     /// that insist on opening their own TCP connection. `None` when the target is reachable directly.
-    pub(crate) async fn loopback_bridge(self: &Arc<Self>, session: &Arc<Session>) -> Result<Option<u16>> {
-        if matches!(self.effective_via(&session.node)?, Via::Inherit | Via::Direct) {
+    pub(crate) async fn loopback_bridge(self: &Arc<Self>, session: &Arc<Session>, node: &Node) -> Result<Option<u16>> {
+        if matches!(self.effective_via(node)?, Via::Inherit | Via::Direct) {
             return Ok(None);
         }
         // Dial once up front, so an unreachable jump host fails here with a useful message.
-        let node = session.node.clone();
+        let node = node.clone();
         let first = self.dial(&node, &node.host, node.port_or_default(), Some(&session.id), 0).await?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();

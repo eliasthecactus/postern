@@ -12,32 +12,114 @@ import {
   Wifi,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { call } from "../lib/bridge";
+import type { Side } from "../lib/layout";
 import { PROTOCOLS, targetOf } from "../lib/model";
 import { parseQuick } from "../lib/quick";
 import { probe } from "../lib/reach";
-import { activate, createNode, currentFolder, lock, open, setStore, useStore } from "../lib/store";
+import { choose, isTrusted, launch, search, searchable, secretServers, useSecrets } from "../lib/secrets";
+import { activate, attempt, createNode, currentFolder, lock, open, setStore, useStore } from "../lib/store";
 import { matches, pathOf } from "../lib/tree";
+import type { Doc, Offer, SecretSummary } from "../lib/types";
 import { Arch, Modal } from "../ui/kit";
+import { useArmed } from "./Dialogs";
 import { glowOf } from "./Workspace";
 
 type Hit = { key: string; icon: ReactNode; label: string; tail: string; run: () => void };
 
-export function Palette() {
-  const palette = useStore((s) => s.palette);
-  return palette ? <Finder side={palette.side} /> : null;
+/** Secrets that match. A Secret Server that would ask for a password first is only offered. */
+function useSecretHits(doc: Doc | null, query: string, side: Side | null, offer?: Offer): Hit[] {
+  const chosen = useSecrets((s) => s.chosen);
+  const [found, setFound] = useState<{ query: string; by: Record<string, SecretSummary[] | null> }>({
+    query: "",
+    by: {},
+  });
+  const q = query.trim();
+  const servers = useMemo(
+    () => (searchable(q) ? secretServers(doc).filter((p) => !offer || p.id === offer.provider) : []),
+    [doc, q, offer],
+  );
+
+  useEffect(() => {
+    const asked = servers.filter((p) => isTrusted(p, chosen));
+    if (!asked.length) return;
+    let over = false;
+    const timer = setTimeout(async () => {
+      const lists = await Promise.all(asked.map(async (p) => [p.id, await search(p.id, q).catch(() => null)] as const));
+      if (!over) setFound({ query: q, by: Object.fromEntries(lists) });
+    }, 250);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [servers, chosen, q]);
+
+  return useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/);
+    return servers.flatMap((provider): Hit[] => {
+      const { id, name } = provider;
+      const list = found.by[id];
+      if (list === null || !isTrusted(provider, chosen))
+        return [
+          {
+            key: `sign-in:${id}`,
+            icon: <ShieldCheck size={15} />,
+            label: `Search in ${name}`,
+            tail: provider.share ? "Shared vault" : "Sign in",
+            run: async () => {
+              choose(provider);
+              if (await attempt(() => call("provider.search", { id, query: q })))
+                setStore({ palette: { side, query: q, offer } });
+            },
+          },
+        ];
+      // Until the answer to these words is here, only what fits them of the answer before. Enter takes the first one.
+      const fits = (s: SecretSummary) => found.query === q || words.every((w) => s.name.toLowerCase().includes(w));
+      return (list ?? [])
+        .filter((s) => s.launch && fits(s))
+        .slice(0, 20)
+        .map((s) => ({
+          key: `${id}:${s.id}`,
+          icon: <KeyRound size={15} />,
+          label: s.name,
+          tail: s.path || name,
+          run: () => void launch(id, s, {}, side),
+        }));
+    });
+  }, [servers, found, chosen, q, side, offer]);
 }
 
-function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) {
+export function Palette() {
+  // An answer can arrive after the vault was locked.
+  const palette = useStore((s) => (s.status?.unlocked ? s.palette : null));
+  // A new offer starts afresh, and does not land under a finger that is on its way to Enter.
+  const key = palette?.offer ? JSON.stringify(palette.offer) : "";
+  return palette ? <Finder key={key} side={palette.side} start={palette.query ?? ""} offer={palette.offer} /> : null;
+}
+
+function Finder({ side, start, offer }: { side: Side | null; start: string; offer?: Offer }) {
   const doc = useStore((s) => s.doc);
   const tabs = useStore((s) => s.tabs);
   const views = useStore((s) => s.views);
-  const [query, setQuery] = useState("");
+  const temporary = useStore((s) => !!s.status?.temporary);
+  const [query, setQuery] = useState(start);
+  const secrets = useSecretHits(doc, query, side, offer);
+  const armed = useArmed();
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const close = () => setStore({ palette: null });
 
   const hits = useMemo(() => {
     const q = query.trim();
+    if (offer && q) return secrets;
+    if (offer)
+      return offer.secrets.map((s, i) => ({
+        key: s.id,
+        icon: <KeyRound size={15} />,
+        label: s.name,
+        tail: i === 0 && offer.host ? offer.host : s.path,
+        run: () => void launch(offer.provider, s, i === 0 && offer.host ? { host: offer.host } : {}),
+      }));
     const found: Hit[] = [];
     const quick = parseQuick(q);
     if (quick)
@@ -93,14 +175,15 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
         ["Snippets", <ClipboardList key="i" size={15} />, () => setStore({ section: "snippets" })],
         ["Import and export", <Upload key="i" size={15} />, () => setStore({ section: "transfer" })],
         ["Settings", <Settings key="i" size={15} />, () => setStore({ section: "appearance" })],
-        ["Lock", <Lock key="i" size={15} />, () => void lock()],
+        [temporary ? "Leave" : "Lock", <Lock key="i" size={15} />, () => void lock()],
       ];
       for (const [label, icon, run] of actions) {
         if (q && label.toLowerCase().includes(q.toLowerCase())) found.push({ key: label, icon, label, tail: "", run });
       }
     }
-    return found;
-  }, [query, doc, tabs, views, side]);
+    // These arrive later, and must not push away what Enter is about to open.
+    return [...found, ...secrets];
+  }, [query, doc, tabs, views, side, temporary, secrets, offer]);
 
   const selected = Math.min(at, hits.length - 1);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scrolls when the selection moves
@@ -109,7 +192,7 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
     list.current?.querySelector(".hit.on")?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   const run = (hit?: Hit) => {
-    if (hit) {
+    if (hit && (armed || !offer)) {
       close();
       hit.run();
     }
@@ -121,7 +204,8 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") setAt(Math.min(hits.length - 1, selected + 1));
           else if (e.key === "ArrowUp") setAt(Math.max(0, selected - 1));
-          else if (e.key === "Enter") run(hits[selected]);
+          // A key that was held down before this opened is an answer to something else.
+          else if (e.key === "Enter") offer && e.repeat ? undefined : run(hits[selected]);
           else return;
           e.preventDefault();
         }}
@@ -134,13 +218,22 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
           aria-controls="hits"
           aria-label="Search connections, or type an address"
           spellCheck={false}
-          placeholder={side ? "Open beside this session" : "Connection, address or command"}
+          placeholder={
+            offer ? "Search for another secret" : side ? "Open beside this session" : "Connection, address or command"
+          }
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
             setAt(0);
           }}
         />
+        {offer && (
+          <p className="note offer">
+            {offer.sure
+              ? "This was launched on the website of Secret Server. Press Enter to connect."
+              : "A website asked for a launch, but did not say of which secret. You used these last."}
+          </p>
+        )}
         <div ref={list} id="hits" className="hits" role="listbox">
           {hits.map((hit, i) => (
             <div
@@ -160,9 +253,11 @@ function Finder({ side }: { side: "left" | "right" | "top" | "bottom" | null }) 
           ))}
           {!hits.length && (
             <div className="empty">
-              {query
-                ? "No match. Type an address such as user@host to connect right away."
-                : "Your connections appear here."}
+              {offer
+                ? "No secret found."
+                : query
+                  ? "No match. Type an address such as user@host to connect right away."
+                  : "Your connections appear here."}
             </div>
           )}
         </div>

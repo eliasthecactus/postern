@@ -4,6 +4,34 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Security
+- **Sessions behind the lock screen were reachable.** Whoever sat at your computer could create or open another vault at the lock screen and then see and use the sessions of the locked one. They now end when another vault is opened. This affects 0.1.0 and 0.2.0, so please update.
+- A leftover from development let the interface ask the engine for the stored secrets of a shared entry. Nothing used it, and it is gone. This affects 0.2.0
+
+### Added
+- Browse the folders of Delinea Secret Server and Platform in the sidebar, search their secrets with ⌘K or Ctrl+Shift+K, and [open them right away](https://eliasthecactus.github.io/postern/logins/delinea#open-a-secret) with the computer that is stored with them
+- Sessions through the SSH and RDP proxy of Secret Server and its distributed engines
+- Launches from the website of Secret Server can open in Postern instead of Delinea's launcher. Off until you turn it on
+- Full screen for a single session, without sidebar, tabs or bars: ⌘↩ or Ctrl+Shift+Enter
+- Touch ID and Windows Hello open the vault. On Linux there is no common way to do this
+- Connections without a vault: nothing is saved, unless you turn it into a vault later
+- Start connections [from the command line](https://eliasthecactus.github.io/postern/guide/command-line), such as `postern alice@web01` or `postern --open Production/web01`
+- When `sudo` asks for the password, Postern offers to type it, also with the shortcut ⌘P or Ctrl+Shift+P
+- Drag the title of a pane to move it or to give it its own tab, and drag connections from the tree next to a session
+
+### Changed
+- The key icon asks first when nothing on the screen wants a password
+
+### Fixed
+- A secret with a check-out was not given back when the sign-in to Secret Server had ended before the session did
+- Bold letters in the terminal could sit lower than the others, until the window was resized
+- Deleting or leaving a shared vault and keeping its entries could lose them here, if the connection broke at the moment the server was told. They are kept now. This affects 0.2.0
+- The open tab could not be dragged to a side to split the window, only the others
+- A password inside an address, such as `ssh://alice:secret@web01`, showed up in the title of the tab. It is left out now
+- The switch for the place of a new vault looked unfinished
+
 ## [0.2.0] - 2026-12-27
 
 **Update all your computers.** A vault with something shared or a platform in it cannot be opened with 0.1.0 any more.

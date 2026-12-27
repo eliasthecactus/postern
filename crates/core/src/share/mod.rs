@@ -572,6 +572,9 @@ impl Core {
         let role = || -> Result<Role> {
             serde_json::from_value(params["role"].clone()).map_err(|_| Error::invalid("Choose a role."))
         };
+        if matches!(method, "share.create" | "share.join") && self.is_temporary() {
+            return Err(crate::state::needs_a_vault());
+        }
         match method {
             "share.states" => {
                 self.read(|_| Ok(()))?;
@@ -604,20 +607,6 @@ impl Core {
             "share.about" => {
                 let share = self.share(&id)?;
                 let item = share.synced.get(&text("item")?);
-                if params["debug"] == true {
-                    return Ok(json!(format!(
-                        "{:?} base={}",
-                        item.map(|i| (
-                            i.version,
-                            i.epoch,
-                            i.at,
-                            i.gap,
-                            i.sig.get(..6).map(str::to_owned),
-                            i.was.clone()
-                        )),
-                        item.map_or("", |i| i.base.expose())
-                    )));
-                }
                 Ok(item.map_or(
                     Value::Null,
                     |s| json!({ "by": share.roster.members.get(&s.by).map(|m| &m.name), "at": s.at }),
@@ -976,8 +965,9 @@ fn told(entry: &Entry, before: &Roster, after: &Roster) -> Value {
 /// Follows one shared vault as long as the vault is open.
 async fn work(core: Arc<Core>, id: String, wake: Arc<Notify>) {
     let mut pause = 1;
+    let Ok(start) = core.share(&id).map(|s| s.roster.next) else { return };
     loop {
-        let result = session(&core, &id, &wake, &mut pause).await;
+        let result = session(&core, &id, &wake, &mut pause, start).await;
         let (state, message) = match result {
             Ok(()) => return,
             Err(Fail::Lost(Error::Locked | Error::NotFound(_))) => return,
@@ -996,7 +986,8 @@ async fn work(core: Arc<Core>, id: String, wake: Arc<Notify>) {
     }
 }
 
-async fn session(core: &Arc<Core>, id: &str, wake: &Notify, pause: &mut u64) -> Result<(), Fail> {
+/// `start` is where the member list ended when we began to follow it.
+async fn session(core: &Arc<Core>, id: &str, wake: &Notify, pause: &mut u64, start: u64) -> Result<(), Fail> {
     let share = core.share(id)?;
     let me = share.identity()?;
     let mut link = Link::open(core, &share.server, Trust::Known).await?;
@@ -1030,8 +1021,9 @@ async fn session(core: &Arc<Core>, id: &str, wake: &Notify, pause: &mut u64) -> 
                 return Ok(());
             }
             core.share_state(id, "online", "");
-            if core.read(|doc| Ok(share_of(doc, id)?.keep))? {
-                // We wanted to leave, but the server never heard of it.
+            // We wanted to leave, and are still in. Our goodbye may be on its way, so the wish to keep the entries
+            // stands until the member list went on without it. After that the server refuses it.
+            if core.read(|doc| share_of(doc, id).map(|s| s.keep && s.roster.next > start))? {
                 core.mutate_from(Origin::Server, |doc| {
                     share_of_mut(doc, id)?.keep = false;
                     Ok(())

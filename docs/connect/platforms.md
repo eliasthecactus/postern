@@ -40,6 +40,11 @@ An **API token** is the better choice for daily use, because it needs no one-tim
 
 The menu of a machine offers more: a serial console as text, and connecting with SSH or RDP. For those Postern asks the guest agent for the current address, so it has to be installed in the machine. You can also enter a host yourself.
 
+### The size of a console
+
+- **Containers, nodes and serial consoles** are text. Rows and columns follow the window.
+- **Machines** are a picture. It is scaled to the window and keeps its proportions, and Postern asks the machine for a resolution that fits. Whether the machine follows depends on its graphics card and driver: with **VirtIO-GPU** and its driver it usually does, with the standard VGA card and before the system has started it keeps its own size, and you see it larger or smaller.
+
 ## vCenter and ESXi
 
 Enter the address of the vCenter server or of a single ESXi host. Windows machines become RDP connections, all others SSH. The address comes from VMware Tools.

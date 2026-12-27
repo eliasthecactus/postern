@@ -36,6 +36,7 @@ export default defineConfig({
           { text: "First steps", link: "/guide/first-steps" },
           { text: "Move from another tool", link: "/guide/import" },
           { text: "Everyday use", link: "/guide/everyday" },
+          { text: "From the command line", link: "/guide/command-line" },
         ],
       },
       {

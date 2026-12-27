@@ -16,7 +16,14 @@ export type Login = {
   totp: Secret;
 };
 
-export type PamRef = { providerId: string; secretId: string; label: string; username: string; domain: string };
+export type PamRef = {
+  providerId: string;
+  secretId: string;
+  label: string;
+  username: string;
+  domain: string;
+  proxy: boolean;
+};
 
 export type Auth =
   | { mode: "inherit" }
@@ -227,11 +234,32 @@ export type Status = {
   vaultPath: string;
   vaultExists: boolean;
   unlocked: boolean;
+  /** Nothing in it is saved, because it was opened without a vault. */
+  temporary: boolean;
+  /** Changes when another vault is opened, which ends the sessions of the one before. */
+  owner: number;
   deviceUnlock: boolean;
+  /** "Touch ID" or "Windows Hello", when this computer has it. */
+  biometry: string | null;
+  biometricUnlock: boolean;
   recentVaults: string[];
   version: string;
   platform: string;
 };
+
+/** What was asked for on the command line. */
+export type Invocation = {
+  address: string | null;
+  open: string | null;
+  view: "sftp" | "tunnel" | null;
+  vault: string | null;
+  withoutVault: boolean;
+  /** A link from the website of a Secret Server. */
+  website: string | null;
+};
+
+/** What the website of a Secret Server probably wanted to open, the most likely secret first. */
+export type Offer = { provider: string; secrets: SecretSummary[]; sure: boolean; host: string };
 
 export type UiSettings = {
   theme: "system" | "dark" | "light";
@@ -247,6 +275,8 @@ export type UiSettings = {
   probeHosts: boolean;
   checkUpdates: boolean;
   commandAsControl: boolean;
+  /** What happens when `sudo` asks for a password that is known. */
+  sudo: "offer" | "type" | "off";
   sidebarWidth: number;
   sidebarHidden: boolean;
   collapsed: string[];
@@ -259,7 +289,14 @@ export type Settings = {
   ui: UiSettings;
 };
 
-export type PromptField = { name: string; label: string; secret: boolean; value: string; optional: boolean };
+export type PromptField = {
+  name: string;
+  label: string;
+  secret: boolean;
+  value: string;
+  optional: boolean;
+  options: string[];
+};
 export type Prompt =
   | { type: "fields"; title: string; message: string; fields: PromptField[] }
   | { type: "confirm"; title: string; message: string; detail: string; confirm: string }
@@ -296,7 +333,7 @@ export type FileEntry = {
   owner: string;
 };
 
-export type SecretSummary = { id: string; name: string; path: string; kind: string; folder: boolean };
+export type SecretSummary = { id: string; name: string; path: string; kind: string; folder: boolean; launch: boolean };
 
 export type ImportPreview = {
   format: string;
@@ -331,6 +368,8 @@ export type SessionEvent =
       message?: string;
       code?: string;
       username?: string;
+      /** A password for `sudo` is at hand. */
+      password?: boolean;
     }
   | { type: "banner" | "notice"; message: string }
   | { type: "exit"; status: number }

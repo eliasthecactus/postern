@@ -317,6 +317,8 @@ pub struct PamRef {
     /// Overrides for secrets that lack these fields.
     pub username: String,
     pub domain: String,
+    /// Connect through the proxy of Secret Server or of a distributed engine, which signs in there by itself.
+    pub proxy: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

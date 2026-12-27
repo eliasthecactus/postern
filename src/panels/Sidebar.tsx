@@ -13,6 +13,7 @@ import {
   FolderTree,
   KeyRound,
   Lock,
+  LogOut,
   MonitorPlay,
   PanelLeftClose,
   PanelRight,
@@ -63,8 +64,11 @@ import { descendants, orderAt, type Row, visibleRows } from "../lib/tree";
 import type { Node, PlatformKind, ShareState as State } from "../lib/types";
 import { useUpdate } from "../lib/update";
 import { startDrag, under } from "../ui/drag";
-import { Arch, Button, type Glow, IconButton } from "../ui/kit";
+import { Arch, Button, type Glow, IconButton, Modal } from "../ui/kit";
 import { type MenuItem, openMenu } from "../ui/menu";
+import { sessionDrag } from "./drop";
+import { KeepVault } from "./LockScreen";
+import { Secrets } from "./Secrets";
 
 const inPane = (tag: string) => !["INPUT", "TEXTAREA"].includes(tag);
 
@@ -259,6 +263,8 @@ export function Sidebar() {
   const shares = useStore((s) => s.shares);
   const settings = useUi();
   const update = useUpdate((s) => s.found);
+  const temporary = useStore((s) => !!s.status?.temporary);
+  const [keeping, setKeeping] = useState(false);
   const [drop, setDrop] = useState<Drop | null>(null);
   const tree = useRef<HTMLDivElement>(null);
   const nodes = doc?.nodes ?? [];
@@ -298,13 +304,21 @@ export function Sidebar() {
   const act = (row: Row) => (row.node.kind === "folder" ? toggle(row.node.id) : open(row.node));
 
   const drag = (e: React.PointerEvent, row: Row) => {
-    if (filter) return;
+    // A filtered tree shows no order to change, but a connection can still go to the sessions.
+    const { node } = row;
+    const session = node.kind === "connection" && !["web", "app"].includes(node.protocol) && sessionDrag({ node });
+    if (filter && !session) return;
     const moving = new Set(selection.includes(row.node.id) ? selection : [row.node.id]);
     const blocked = new Set([...moving].flatMap((id) => [id, ...descendants(nodes, id).map((n) => n.id)]));
     let current: Drop | null = null;
     startDrag(e, {
       label: moving.size > 1 ? `${moving.size} entries` : row.node.name,
       onMove(x, y) {
+        if ((session ? session.move(x, y) : false) || filter) {
+          current = null;
+          setDrop(null);
+          return;
+        }
         const target = under(x, y, "node");
         const node = nodes.find((n) => n.id === target?.dataset.node);
         if (!target || !node) current = under(x, y, "tree") ? { id: null, where: "in" } : null;
@@ -318,6 +332,7 @@ export function Sidebar() {
         setDrop(current);
       },
       onDrop() {
+        if (session) session.drop();
         if (!current) return;
         const target = nodes.find((n) => n.id === current?.id);
         const parent = current.where === "in" ? current.id : (target?.parent ?? null);
@@ -330,7 +345,10 @@ export function Sidebar() {
         );
         void moveNodes([...moving], parent, order);
       },
-      onEnd: () => setDrop(null),
+      onEnd() {
+        if (session) session.end();
+        setDrop(null);
+      },
     });
   };
 
@@ -529,11 +547,23 @@ export function Sidebar() {
         )}
         {nodes.length > 0 && !rows.length && <div className="empty">Nothing matches “{filter}”.</div>}
       </div>
+      <Secrets />
       {update && (
         <button type="button" className="update-pill" onClick={() => setStore({ section: "updates" })}>
           <ArrowUpCircle size={16} />
           <span className="grow">Version {update.version} is ready</span>
         </button>
+      )}
+      {temporary && (
+        <div className="unsaved">
+          <span className="grow">Without a vault. Nothing here is saved.</span>
+          <Button onClick={() => setKeeping(true)}>Save…</Button>
+        </div>
+      )}
+      {keeping && (
+        <Modal label="Save as a vault" onClose={() => setKeeping(false)}>
+          <KeepVault onClose={() => setKeeping(false)} />
+        </Modal>
       )}
       <div className="foot">
         <IconButton label="Credentials" onClick={() => setStore({ section: "credentials" })}>
@@ -543,8 +573,8 @@ export function Sidebar() {
           <ClipboardList size={15} />
         </IconButton>
         <span className="grow" />
-        <IconButton label={`Lock (${keyHint("L")})`} onClick={() => void lock()}>
-          <Lock size={15} />
+        <IconButton label={`${temporary ? "Leave" : "Lock"} (${keyHint("L")})`} onClick={() => void lock()}>
+          {temporary ? <LogOut size={15} /> : <Lock size={15} />}
         </IconButton>
         <IconButton label={`Settings (${keyHint(",")})`} onClick={() => setStore({ section: "appearance" })}>
           <Settings size={15} />

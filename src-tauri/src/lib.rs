@@ -1,8 +1,19 @@
 //! The desktop shell. It passes calls to the engine and owns windows, menus and updates.
 
-use std::{sync::Arc, time::Duration};
+mod links;
 
-use postern_core::{Clipboard, Core, Error, OpenRequest, Out, model::Protocol};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use postern_core::{
+    Clipboard, Core, Error, OpenRequest, Out,
+    args::{self, Invocation, Parsed},
+    model::Protocol,
+    pam::SCHEME,
+    state::WebsiteLauncher,
+};
 use serde_json::{Value, json};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
@@ -84,6 +95,62 @@ async fn open_console(app: AppHandle, core: State<'_, Engine>, id: String, brows
     })
 }
 
+/// Whether launches from the website of a Secret Server come here. With `take` that changes first.
+#[tauri::command]
+async fn website_links(core: State<'_, Engine>, take: Option<bool>) -> Result<bool, Error> {
+    let core = core.inner().clone();
+    let work = move || {
+        let save = |on, before| core.update_settings(|s| s.website_launcher = WebsiteLauncher { on, before });
+        let known = core.settings().website_launcher.before;
+        // Who had the links is written down first and forgotten last, whatever goes wrong in between.
+        match take {
+            Some(true) => {
+                let before = links::owner(SCHEME).or(known);
+                save(false, before.clone())?;
+                links::take(SCHEME).map_err(Error::Io)?;
+                if !links::is_ours(SCHEME) {
+                    return Err(Error::Io("The system did not hand these links to Postern.".into()));
+                }
+                save(true, before)?;
+            }
+            Some(false) => {
+                save(false, known.clone())?;
+                links::give_back(SCHEME, known).map_err(Error::Io)?;
+                save(false, None)?;
+            }
+            None => {}
+        }
+        Ok(core.settings().website_launcher.on && links::is_ours(SCHEME))
+    };
+    tokio::task::spawn_blocking(work).await.map_err(|e| Error::Internal(e.to_string()))?
+}
+
+/// Links that macOS handed over before there was an engine.
+static EARLY: Mutex<Vec<Invocation>> = Mutex::new(Vec::new());
+
+/// macOS starts no second process with a link, but tells the one that runs.
+#[cfg(target_os = "macos")]
+fn opened(app: &AppHandle, urls: &[url::Url]) {
+    for url in urls {
+        let Ok(Parsed::Do(invocation)) = args::parse([url.to_string()], std::path::Path::new("/")) else { continue };
+        if invocation.website.is_none() {
+            continue;
+        }
+        match app.try_state::<Engine>() {
+            Some(core) => core.invoke(invocation),
+            None => EARLY.lock().unwrap().push(invocation),
+        }
+    }
+    show(app);
+}
+
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 /// The default menu closes the window on Cmd+W. Here that shortcut closes a tab, so the entry is left out.
 #[cfg(target_os = "macos")]
 fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -105,17 +172,48 @@ fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     MenuBuilder::new(app).items(&[&application, &edit, &window]).build()
 }
 
+/// Answers `--help` and mistakes in the terminal, without a window.
+fn command_line() -> Option<Invocation> {
+    let dir = std::env::current_dir().unwrap_or_default();
+    let given = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
+    let (text, code) = match args::parse(given, &dir) {
+        Ok(Parsed::Nothing) => return None,
+        Ok(Parsed::Do(invocation)) => return Some(invocation),
+        Ok(Parsed::Help) => (args::HELP.to_owned(), 0),
+        Ok(Parsed::Version) => (format!("Postern {}\n", env!("CARGO_PKG_VERSION")), 0),
+        Err(problem) => (format!("{problem}\nTry: postern --help\n"), 2),
+    };
+    // A program with a window has no console on Windows, unless it asks for the one it was started from.
+    #[cfg(windows)]
+    // SAFETY: takes no pointers, and failing is fine.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+    // Written by hand, since `print!` panics when nobody listens.
+    use std::io::Write;
+    let _ = if code == 0 {
+        std::io::stdout().write_all(text.as_bytes())
+    } else {
+        std::io::stderr().write_all(text.as_bytes())
+    };
+    std::process::exit(code)
+}
+
 pub fn run() {
+    let asked = command_line();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+        .plugin(tauri_plugin_single_instance::init(|app, given, dir| {
+            // The second process has checked these already.
+            if let Ok(Parsed::Do(invocation)) = args::parse(given.into_iter().skip(1), dir.as_ref())
+                && let Some(core) = app.try_state::<Engine>()
+            {
+                core.invoke(invocation);
             }
+            show(app);
         }))
         .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[]).with_filter(|l| l == "main").build())
         .plugin(tauri_plugin_dialog::init())
@@ -139,6 +237,9 @@ pub fn run() {
                 Clipboard::system(),
             );
             app.manage(core.clone());
+            for invocation in asked.into_iter().chain(EARLY.lock().unwrap().drain(..)) {
+                core.invoke(invocation);
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(10)).await;
@@ -160,13 +261,26 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![rpc, session_open, session_send, open_web, open_console])
+        .invoke_handler(tauri::generate_handler![
+            rpc,
+            session_open,
+            session_send,
+            open_web,
+            open_console,
+            website_links
+        ])
         .on_window_event(|window, event| {
             // Web connection windows must not keep the app running without its main window.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().exit(0);
             }
         })
-        .run(tauri::generate_context!())
-        .expect("the window system is available");
+        .build(tauri::generate_context!())
+        .expect("the window system is available")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                opened(_app, urls);
+            }
+        });
 }

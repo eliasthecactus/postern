@@ -86,6 +86,7 @@ impl PamClient {
             .filter_map(Value::as_str)
             .filter(|key| key.to_lowercase().contains(&filter.to_lowercase()))
             .map(|key| SecretSummary {
+                launch: false,
                 id: format!("{prefix}{key}"),
                 name: key.trim_end_matches('/').to_owned(),
                 path: prefix.clone(),

@@ -5,7 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type IDisposable, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, Search, X } from "lucide-react";
+import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, KeyRound, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { isMac, keyHint, shortcut } from "../lib/keys";
@@ -19,12 +19,15 @@ import {
   getStore,
   handles,
   patchView,
+  typePassword,
   ui,
+  useStore,
   useUi,
   type View,
 } from "../lib/store";
+import { type Asks, isQuestion, sudoAsks, Typed } from "../lib/sudo";
 import { schemeOf } from "../lib/themes";
-import { IconButton } from "../ui/kit";
+import { Button, IconButton } from "../ui/kit";
 import { openMenu } from "../ui/menu";
 import { useSession } from "./useSession";
 
@@ -58,6 +61,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<{ terminal: Terminal; fit: FitAddon; search: SearchAddon } | null>(null);
   const [finding, setFinding] = useState(false);
+  const [asking, setAsking] = useState<"above" | "below" | null>(null);
   const { node } = view;
 
   const { send, session } = useSession(view, {
@@ -84,6 +88,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
   });
 
   // Created before the session effect of the same commit needs its size: this hook runs in a layout effect.
+  const recheck = useRef(() => {});
   const created = useRef(false);
   if (!created.current) {
     created.current = true;
@@ -131,18 +136,69 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       // Everything else on this modifier belongs to the app.
       return false;
     });
-    const type = (text: string) => send(encoder.encode(text));
+    const typing = new Typed();
+    // The last question of `sudo`, to tell an answer from the next command. Its text and not its place, because
+    // tmux and a full buffer bring the next prompt to the same line.
+    let question = "";
+    const cursor = () => {
+      const { active } = terminal.buffer;
+      const at = active.baseY + active.cursorY;
+      let first = at;
+      while (first > 0 && active.getLine(first)?.isWrapped) first--;
+      let above = first - 1;
+      while (above > 0 && active.getLine(above)?.isWrapped) above--;
+      const read = (from: number, to: number) =>
+        Array.from({ length: Math.max(0, to - from) }, (_, i) =>
+          active.getLine(from + i)?.translateToString(from + i === to - 1),
+        ).join("");
+      const line = read(first, at) + (active.getLine(at)?.translateToString(false, 0, active.cursorX) ?? "");
+      return { line, before: above < 0 ? "" : read(above, first) };
+    };
+    const type = (text: string) => {
+      typing.add(text, question !== "" && cursor().line.startsWith(question));
+      setAsking(null);
+      send(encoder.encode(text));
+    };
+    const answerWith = async (enter: boolean) => {
+      const id = session();
+      if (!id) return;
+      typing.use();
+      setAsking(null);
+      await attempt(() => call("session.typePassword", { id, enter }));
+      terminal.focus();
+    };
+    const look = (): Asks => {
+      const { line, before } = cursor();
+      const asks = sudoAsks(line, before, getStore().views[view.id]?.username ?? "");
+      if (asks) question = line.trimEnd();
+      return asks;
+    };
+    const check = () => {
+      const { views, status } = getStore();
+      const how = ui().sudo;
+      if (how === "off" || !views[view.id]?.password || !status?.unlocked) return setAsking(null);
+      const asks = look();
+      if (asks === "sure" && how === "type" && typing.fresh()) void answerWith(true);
+      else {
+        // Not on top of what is being read: the question is where the cursor is.
+        const half = terminal.buffer.active.cursorY < terminal.rows / 2 ? "below" : "above";
+        setAsking(asks && typing.clean ? half : null);
+      }
+    };
+    recheck.current = check;
+    const parsed = terminal.onWriteParsed(check);
     // A server can make the terminal answer, for example with its cursor position. Such answers go back to that
     // server only. xterm says which data came from the user, but not in its public interface.
     let typed = false;
     const core = (terminal as unknown as { _core: { coreService: { onUserInput(f: () => void): IDisposable } } })._core;
-    const user = core.coreService.onUserInput(() => {
+    const input = core.coreService.onUserInput(() => {
       typed = true;
     });
     const data = terminal.onData((text) => {
-      const targets = typed ? broadcastTargets(view.id) : [view.id];
+      const user = typed;
       typed = false;
-      for (const id of targets) (id === view.id ? type : handles.get(id)?.type)?.(text);
+      if (!user) send(encoder.encode(text));
+      else for (const id of broadcastTargets(view.id)) (id === view.id ? type : handles.get(id)?.type)?.(text);
     });
     // Mouse reports in the old encoding are bytes, not text.
     const binary = terminal.onBinary((text) => send(Uint8Array.from(text, (c) => c.charCodeAt(0))));
@@ -166,17 +222,36 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       type,
       find: () => setFinding(true),
       text: () => textOf(terminal),
+      password: async () => {
+        if (look()) return answerWith(typing.clean);
+        // At a prompt of the shell the password would be readable on the screen, and end up in its history.
+        const answer = isQuestion(cursor().line)
+          ? ""
+          : await ask({
+              title: "Type the password here?",
+              message: "Nothing seems to ask for one, so it may show up on the screen.",
+              confirm: "Type it",
+              danger: true,
+            });
+        if (answer !== null) await answerWith(false);
+        terminal.focus();
+      },
     });
     terminal.focus();
     return () => {
       observer.disconnect();
-      for (const d of [user, data, binary, resized, selected]) d.dispose();
+      for (const d of [input, data, binary, parsed, resized, selected]) d.dispose();
       handles.delete(view.id);
       terminal.dispose();
       created.current = false;
       term.current = null;
     };
   }, [view.id, send, session]);
+
+  // `sudo` may have given up behind the lock, without a word to the terminal since.
+  const unlocked = useStore((s) => !!s.status?.unlocked);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these decide whether there is an offer
+  useEffect(() => recheck.current(), [unlocked, settings.sudo, view.password]);
 
   useEffect(() => {
     const options = term.current?.terminal.options;
@@ -193,6 +268,10 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
   useEffect(() => {
     if (!visible) return;
     let addon: WebglAddon | null = null;
+    // A font file is loaded when its first letter is needed. The letters drawn until then come from another font,
+    // and would be used again and again.
+    const redraw = () => term.current?.terminal.clearTextureAtlas();
+    document.fonts.addEventListener("loadingdone", redraw);
     try {
       addon = new WebglAddon();
       addon.onContextLoss(() => addon?.dispose());
@@ -201,6 +280,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       addon = null; // The DOM renderer takes over.
     }
     return () => {
+      document.fonts.removeEventListener("loadingdone", redraw);
       try {
         addon?.dispose();
       } catch {
@@ -246,6 +326,25 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       >
         <div ref={box} style={{ height: "100%" }} />
       </div>
+      {asking && !finding && view.state === "connected" && (
+        <div className={`find offer ${asking}`} role="status">
+          <KeyRound size={14} />
+          <span>sudo asks for the password</span>
+          <Button tone="primary" title={keyHint("P")} onClick={() => typePassword(view.id)}>
+            Type it
+          </Button>
+          <IconButton
+            label="Not now"
+            small
+            onClick={() => {
+              setAsking(null);
+              term.current?.terminal.focus();
+            }}
+          >
+            <X size={14} />
+          </IconButton>
+        </div>
+      )}
       {finding && term.current && (
         <Find
           search={term.current.search}

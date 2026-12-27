@@ -715,6 +715,7 @@ function LoginChoice({ node, change, doc, share, platform, path: field }: Access
           label: "",
           username: "",
           domain: "",
+          proxy: false,
         });
       default:
         return set({ mode: mode as "inherit" | "none" });
@@ -832,7 +833,7 @@ export function PamFields({
           ...providers.map((p) => ({ value: p.id, label: p.name })),
         ]}
         onChange={(providerId) => {
-          change({ providerId, secretId: "", label: "" });
+          change({ providerId, secretId: "", label: "", proxy: false });
           setFound(null);
         }}
       />
@@ -896,6 +897,14 @@ export function PamFields({
         />
         <TextField label="Domain instead (optional)" value={secret.domain} onChange={(domain) => change({ domain })} />
       </div>
+      {(provider?.kind === "secretServer" || provider?.kind === "delineaPlatform") && (
+        <Switch
+          label="Connect through the proxy of Secret Server"
+          hint="Or of the distributed engine at its site, for SSH and RDP. The proxy signs in, so this also works when you may not see the password."
+          checked={secret.proxy}
+          onChange={(proxy) => change({ proxy })}
+        />
+      )}
       <p className="note">
         The secret is fetched when you connect, kept in memory for that connection, and never written to the vault.
       </p>

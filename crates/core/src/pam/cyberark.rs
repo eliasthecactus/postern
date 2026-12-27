@@ -62,6 +62,7 @@ impl PamClient {
         Ok(found
             .iter()
             .map(|a| SecretSummary {
+                launch: false,
                 id: text(&a["id"]),
                 name: format!("{}@{}", text(&a["userName"]), text(&a["address"])),
                 path: text(&a["safeName"]),

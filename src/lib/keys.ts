@@ -127,7 +127,7 @@ export function shortcut(e: KeyLike, mac = isMac): string | null {
   if (!held) return null;
   const key =
     /^(?:Key|Digit)(.)$/.exec(e.code)?.[1] ??
-    { Comma: ",", Equal: "+", Minus: "-", BracketLeft: "[", BracketRight: "]" }[e.code];
+    { Comma: ",", Equal: "+", Minus: "-", BracketLeft: "[", BracketRight: "]", Enter: "enter" }[e.code];
   if (!key) return null;
   return mac && e.shiftKey ? `shift+${key.toLowerCase()}` : key.toLowerCase();
 }

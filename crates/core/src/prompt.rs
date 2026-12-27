@@ -22,14 +22,34 @@ pub struct Field {
     pub secret: bool,
     pub value: String,
     pub optional: bool,
+    /// The only answers there are. Empty when anything can be typed.
+    pub options: Vec<String>,
 }
 
 impl Field {
     pub fn text(name: &str, label: &str, value: &str) -> Self {
-        Self { name: name.into(), label: label.into(), secret: false, value: value.into(), optional: false }
+        Self {
+            name: name.into(),
+            label: label.into(),
+            secret: false,
+            value: value.into(),
+            optional: false,
+            options: vec![],
+        }
     }
     pub fn secret(name: &str, label: &str) -> Self {
-        Self { name: name.into(), label: label.into(), secret: true, value: String::new(), optional: false }
+        Self {
+            name: name.into(),
+            label: label.into(),
+            secret: true,
+            value: String::new(),
+            optional: false,
+            options: vec![],
+        }
+    }
+    pub fn one_of(mut self, options: impl IntoIterator<Item = String>) -> Self {
+        self.options = options.into_iter().collect();
+        self
     }
     pub fn optional(mut self) -> Self {
         self.optional = true;

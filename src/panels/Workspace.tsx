@@ -17,8 +17,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { duration } from "../lib/format";
+import { isMac, keyHint } from "../lib/keys";
 import { dividers, type Rect, rects, resize, viewsIn } from "../lib/layout";
-import { toggleFullscreen } from "../lib/platform";
 import {
   activate,
   attempt,
@@ -32,6 +32,7 @@ import {
   setStore,
   type Tab,
   toast,
+  typePassword,
   useStore,
   type View,
 } from "../lib/store";
@@ -44,6 +45,8 @@ import { RdpView } from "../views/RdpView";
 import { TerminalView } from "../views/TerminalView";
 import { TunnelView } from "../views/TunnelView";
 import { VncView } from "../views/VncView";
+import { dragSession } from "./drop";
+import { toggleFullscreen } from "./FullScreen";
 
 export const glowOf = (view?: View): Glow =>
   !view
@@ -68,33 +71,39 @@ export function Workspace() {
   const tabs = useStore((s) => s.tabs);
   const active = useStore((s) => s.active);
   const views = useStore((s) => s.views);
+  const drop = useStore((s) => s.drop);
+  const fullscreen = useStore((s) => s.fullscreen);
   const box = useRef<HTMLDivElement>(null);
   const tab = tabs.find((t) => t.id === active);
   // The order must not follow the tabs: moving a node in the document would reset scroll positions.
   const all = tabs
     .flatMap((t) => [...rects(t.layout)].map(([id, rect]) => ({ id, rect, tab: t })))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const split = tab ? viewsIn(tab.layout).length > 1 : false;
+  const split = tab && !fullscreen ? viewsIn(tab.layout).length > 1 : false;
   return (
     <div ref={box} className="workspace" data-workspace>
       {all.map(({ id, rect, tab: owner }) => {
         const view = views[id];
         if (!view) return null;
-        const visible = owner.id === active;
-        const focused = visible && owner.focus === id;
+        const focused = owner.id === active && owner.focus === id;
+        const visible = fullscreen ? focused : owner.id === active;
         return (
           <section
             key={id}
             data-pane={id}
             aria-label={view.node.name}
-            style={place(rect)}
+            style={place(fullscreen && focused ? { x: 0, y: 0, w: 1, h: 1 } : rect)}
             className={`pane ${visible ? "" : "hidden"} ${focused ? "focused" : ""}`}
             onPointerDownCapture={() => {
               if (!focused) patchTab(owner.id, { focus: id });
             }}
           >
             {split && visible && (
-              <div className="pane-head">
+              <div
+                className="pane-head"
+                title="Drag to move this pane"
+                onPointerDown={(e) => dragSession(e, view.node.name, { view: id })}
+              >
                 <Arch node={view.node} glow={glowOf(view)} />
                 <span className="name ellipsis grow">{view.node.name}</span>
                 <IconButton label="Close pane" small onClick={() => close([id])}>
@@ -111,7 +120,10 @@ export function Workspace() {
           </section>
         );
       })}
-      {tab && dividers(tab.layout).map((d) => <DividerHandle key={d.path} divider={d} tab={tab} box={box} />)}
+      {drop?.box && <div className="drop-zone" style={drop.box} />}
+      {tab &&
+        !fullscreen &&
+        dividers(tab.layout).map((d) => <DividerHandle key={d.path} divider={d} tab={tab} box={box} />)}
     </div>
   );
 }
@@ -232,10 +244,6 @@ export function StatusBar({ view }: { view: View }) {
   const ssh = node.protocol === "ssh" || node.protocol === "sftp";
   const label = { connecting: "Connecting", connected: "Connected", closed: "Closed", failed: "Failed" }[state];
   const splitTo = (side: "right" | "bottom") => setStore({ palette: { side } });
-  const typePassword = async () => {
-    await attempt(() => call("session.typePassword", { id: view.session }));
-    handles.get(view.id)?.focus();
-  };
   const typeClipboard = async () => {
     const text = await attempt(() => call<string>("clipboard.read"));
     if (text) handles.get(view.id)?.type?.(text);
@@ -271,8 +279,12 @@ export function StatusBar({ view }: { view: View }) {
           <Keyboard size={14} />
         </IconButton>
       )}
-      {live && (kind === "terminal" || screen) && node.id && (
-        <IconButton label="Type the stored password" small onClick={typePassword}>
+      {live && (kind === "terminal" || screen) && (node.id || view.password) && (
+        <IconButton
+          label={kind === "terminal" ? `Type the password (${keyHint("P")})` : "Type the stored password"}
+          small
+          onClick={() => typePassword(view.id)}
+        >
           <KeyRound size={14} />
         </IconButton>
       )}
@@ -319,7 +331,11 @@ export function StatusBar({ view }: { view: View }) {
       <IconButton label="Split down" small onClick={() => splitTo("bottom")}>
         <PanelBottom size={14} />
       </IconButton>
-      <IconButton label="Full screen" small onClick={() => void toggleFullscreen()}>
+      <IconButton
+        label={`Only this session, full screen (${keyHint(isMac ? "↩" : "Enter")})`}
+        small
+        onClick={() => toggleFullscreen(true)}
+      >
         <Maximize size={13} />
       </IconButton>
       <IconButton

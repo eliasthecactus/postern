@@ -26,10 +26,12 @@ Free and open source, for Linux, Windows and macOS.
 
 - **Connects to nearly everything**: SSH, SFTP, RDP, VNC, Telnet, serial ports, web pages, local shells and external programs, in tabs and splits.
 - **Shows what is there**: the machines of Proxmox VE, vCenter and ESXi with their power switches, and the connections of Apache Guacamole.
+- **Opens secrets of Delinea Secret Server** right from its folders or the search, also through a distributed engine.
 - **Gets logins from where they belong**: Delinea Secret Server and Platform, CyberArk, HashiCorp Vault, OpenBao, 1Password and Bitwarden. Fetched when you connect, handed back when you are done, never written down.
 - **Works for a team**: a [shared vault](https://eliasthecactus.github.io/postern/share/) keeps everyone's connections the same. With invites, approval and roles, over a small server of your own that cannot read any of it.
 - **Goes the long way round**: jump hosts behind jump hosts, SOCKS and HTTP proxies, tunnels, RD Gateway. For RDP and VNC too.
-- **Saves you typing**: a login or a jump host on a folder applies to everything in it. One-time codes answer themselves.
+- **Saves you typing**: a login or a jump host on a folder applies to everything in it. One-time codes answer themselves, and `sudo` gets its password with one click.
+- **Opens quickly**: with Touch ID or Windows Hello, [from the command line](https://eliasthecactus.github.io/postern/guide/command-line), or without a vault when you only need one connection.
 - **Reads your old files**: mRemoteNG, Royal TS and TSX, Remote Desktop Manager, PuTTY, OpenSSH, `.rdp` and CSV.
 - **Updates itself**, from the releases here, and only with a valid signature.
 

@@ -4,7 +4,7 @@ import { call } from "../lib/bridge";
 import { bytes } from "../lib/format";
 import { attempt, dismissToast, type Question, setStore, useStore } from "../lib/store";
 import type { PendingPrompt } from "../lib/types";
-import { Button, IconButton, Modal, SecretField, TextField } from "../ui/kit";
+import { Button, IconButton, Modal, SecretField, SelectField, TextField } from "../ui/kit";
 
 /** Questions from the engine, one at a time. */
 export function Prompts() {
@@ -25,7 +25,7 @@ export function Prompts() {
 }
 
 /** Questions can follow each other. A double click on one must not approve the next one unread. */
-function useArmed(): boolean {
+export function useArmed(): boolean {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setArmed(true), 500);
@@ -60,7 +60,15 @@ function Fields({ prompt, reply }: Of<"fields">) {
         </div>
         <div className="content">
           {prompt.fields.map((f, i) =>
-            f.secret ? (
+            f.options.length ? (
+              <SelectField
+                key={f.name}
+                label={f.label}
+                value={values[f.name] ?? ""}
+                options={f.options.map((value) => ({ value, label: value }))}
+                onChange={(v) => setValues({ ...values, [f.name]: v })}
+              />
+            ) : f.secret ? (
               <SecretField
                 key={f.name}
                 label={f.label}

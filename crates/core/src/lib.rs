@@ -2,6 +2,7 @@
 
 mod agree;
 pub mod api;
+pub mod args;
 pub mod clipboard;
 pub mod error;
 pub mod events;

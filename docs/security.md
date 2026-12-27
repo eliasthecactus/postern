@@ -19,14 +19,36 @@ Changing the master password creates a new key and encrypts everything again. Ol
 ## In the app
 
 - **The interface never gets your secrets.** It learns that a password is set, not what it is, unless you ask to see it.
-- **Locking** happens after 15 minutes, when you want, and wipes the key. Open sessions go on, but take no input and give out nothing that is stored.
+- **Locking** happens after 15 minutes, when you want, and wipes the key. Open sessions go on, but take no input and give out nothing that is stored. They belong to the locked vault: when another one is opened, they end. The same happens when the master password was changed on another computer in the meantime. [Without a vault](/guide/everyday#without-a-vault) there is no password, and so no lock.
 - **Copied passwords** leave the clipboard after 30 seconds, and are never offered to a remote desktop.
 - **Pasted text** loses its control characters, so nothing hidden in it can run by itself.
 - **Programs** in a connection start only after you agreed to that exact command.
 
-### Unlock with this device
+## Without the master password
 
-Puts the vault's key into the keychain of your system. It is convenient, and it means that whoever can use your account on this computer can open the vault. It is off until you turn it on.
+Off until you choose something else under **Settings › Security › Open the vault with**. The master password always works too.
+
+### Touch ID and Windows Hello
+
+The key of the vault is encrypted for the security chip of this computer, which gives it back only after its own check of you. Without that check, the file is of no use to anybody, and neither is it on another computer.
+
+- **Touch ID** needs your finger. The password of the Mac is not enough. When fingerprints are added or removed, the chip refuses for good, and you need the master password once.
+- **Windows Hello** also accepts its PIN. On a computer without a security chip (TPM), Windows protects the key with software only.
+- **Linux** has no common way to do this, so it is not offered there.
+
+The question comes from your system, and any program can make your system ask. Give your finger only when you wanted to unlock.
+
+### This computer, without asking
+
+Puts the key into the keychain of your system. It is convenient, and it means that whoever can use your account on this computer can open the vault.
+
+## Passwords for sudo
+
+Postern sees that `sudo` asks because the server prints the question. A server can print anything, also a fake question. So Postern offers to type the password and waits for you.
+
+**Type it right away** does not wait. Then a server that somebody took over can get the password of your login without your help, at the latest after your next command. It does get that password anyway when you sign in with it, but not when you use a key. The same goes for a server you reach from there with `ssh`, if your name is the same on it.
+
+To limit the damage, Postern types it only within 15 seconds after you pressed Enter, only when the question contains your own user name, and only once per command. Some versions of `sudo` name nobody, such as the one in newer Ubuntu. There it only offers.
 
 ## On the way to a server
 
@@ -38,13 +60,17 @@ Puts the vault's key into the keychain of your system. It is convenient, and it 
 
 Questions that come from a server are marked as such.
 
+## Links from a website
+
+You can let Postern take over [launches from the website of a Secret Server](/logins/delinea#launches-from-the-website). It is off until you turn it on. Any page can open such a link, so a link only ever leads to a question: Postern shows a secret, and connects after you pressed <kbd>Enter</kbd>, which does nothing in the first half second. It talks only to the Secret Servers you set up, whatever address is in the link, and the launch of somebody else is never presented as yours.
+
 ## Shared vaults
 
 Entries that you [share](/share/) are encrypted before they leave your computer. The server passes them on and can neither read them nor let anyone in, because every app checks an owner's signature for that. It does see the names of members and when something changes. [What the server can see](/share/server#what-the-server-can-see), and [how it works](/develop/sharing).
 
 - **Everyone in a shared vault can find out its passwords**, whatever their role. Personal logins and PAM accounts stay personal.
 - **Someone who is removed** gets nothing new. What they knew, they still know, so change those passwords.
-- **Someone who may edit** can change where a shared connection leads. Before your own login or PAM account goes to a new place, and before a command, a tunnel or a program starts, Postern asks you.
+- **Someone who may edit** can change where a shared connection leads. Before your own login or PAM account goes to a new place, or around the proxy it used until now, and before a command, a tunnel or a program starts, Postern asks you.
 
 ## Updates
 
@@ -63,6 +89,10 @@ Postern cannot protect you from:
 ## Privacy
 
 Postern sends no statistics and has no account. The only request it makes by itself asks GitHub for the newest version, and you can turn that off. If you use a shared vault, it also talks to the server that you or your team chose.
+
+## Holes that were found
+
+**In 0.1.0 and 0.2.0, fixed in 0.3.0:** someone at your unlocked computer could get to the sessions behind Postern's lock screen. They only had to create or open another vault there, with a password of their own. The locked vault itself stayed closed, but its open terminals and desktops could be seen and used. Now they end as soon as another vault is opened.
 
 ## Reviews
 

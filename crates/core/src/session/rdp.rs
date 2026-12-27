@@ -33,8 +33,9 @@ use super::{Input, Session};
 use crate::{
     clipboard::Clipboard,
     error::{Error, Result},
-    model::{KnownHost, Login},
+    model::{KnownHost, Login, Node},
     net::tls,
+    pam::Proxied,
     prompt::Field,
     state::Core,
 };
@@ -88,17 +89,21 @@ fn even(size: u16) -> u16 {
 
 pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::Receiver<Input>) -> Result<()> {
     session.progress("Connecting");
-    let mut resolved = core.resolve_login(&session.node, Some(&session.id)).await?;
+    let (node, mut resolved, behind) = match core.through_proxy(&session.node, Some(&session.id)).await? {
+        Some(Proxied { node, resolved, user }) => (node, resolved, Some(user)),
+        None => (session.node.clone(), core.resolve_login(&session.node, Some(&session.id)).await?, None),
+    };
     complete_login(core, session, &mut resolved.login).await?;
-    let bridge = core.loopback_bridge(session).await?;
+    let user = behind.unwrap_or_else(|| resolved.login.username.clone());
+    let bridge = core.loopback_bridge(session, &node).await?;
     // Certificates accepted for this session only, next to the pinned ones.
     let accepted: Arc<Mutex<HashSet<String>>> = Arc::default();
     loop {
         let refused: Refused = Arc::default();
-        let ended = connect(core, session, &resolved.login, bridge, &accepted, &refused, &mut rx).await;
+        let ended = connect(core, session, (&node, &resolved.login, &user), bridge, &accepted, &refused, &mut rx).await;
         let Some((endpoint, fingerprint, why)) = refused.lock().unwrap().take() else { return ended };
         // The handshake stopped before any credential was sent. Ask, then start over.
-        let (host, port) = split_endpoint(&endpoint, session.node.port_or_default());
+        let (host, port) = split_endpoint(&endpoint, node.port_or_default());
         let seen = KnownHost {
             scheme: "rdp".into(),
             host,
@@ -146,13 +151,12 @@ async fn complete_login(core: &Core, session: &Session, login: &mut Login) -> Re
 async fn connect(
     core: &Arc<Core>,
     session: &Arc<Session>,
-    login: &Login,
+    (node, login, user): (&Node, &Login, &str),
     bridge: Option<u16>,
     accepted: &Arc<Mutex<HashSet<String>>>,
     refused: &Refused,
     rx: &mut mpsc::Receiver<Input>,
 ) -> Result<()> {
-    let node = &session.node;
     let options = &node.rdp;
     let request = &session.request;
     let (width, height, scale) = if options.dynamic_size && request.width > 0 && request.height > 0 {
@@ -281,7 +285,7 @@ async fn connect(
             },
             event = async { session.flow.ready().await; events.recv().await } => match event {
                 Some(event) => {
-                    if let Some(end) = handle_output(core, session, login, event, &mut failure) {
+                    if let Some(end) = handle_output(core, session, user, event, &mut failure) {
                         return end;
                     }
                 }
@@ -312,12 +316,12 @@ impl Drop for CloseOnDrop {
 fn handle_output(
     core: &Arc<Core>,
     session: &Session,
-    login: &Login,
+    user: &str,
     event: RdpOutputEvent,
     failure: &mut Option<Error>,
 ) -> Option<Result<()>> {
     match event {
-        RdpOutputEvent::Connected => session.connected(core, &login.username),
+        RdpOutputEvent::Connected => session.connected(core, user),
         RdpOutputEvent::DesktopSize(size) => {
             session.event(json!({ "type": "size", "width": size.width, "height": size.height }));
         }
@@ -346,7 +350,7 @@ fn handle_output(
             let _ = response.send(AutoReconnectDecision::Continue);
         }
         RdpOutputEvent::AutoReconnected => {
-            session.event(json!({ "type": "status", "state": "connected", "username": login.username }));
+            session.event(json!({ "type": "status", "state": "connected", "username": user }));
         }
         RdpOutputEvent::ServerRedirected { target } => {
             session.event(json!({ "type": "notice", "message": format!("Redirected to {target}") }));

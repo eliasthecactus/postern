@@ -2,15 +2,18 @@ import { randomUUID } from "node:crypto";
 import { defineConfig } from "@playwright/test";
 
 // The real UI and the real engine, joined by the development bridge. Sessions need `scripts/testbed.sh`.
-const port = 14310;
-const vite = 14320;
+// Runs with a different POSTERN_GROUP (0 to 9) and different files can go side by side.
+const group = Number(process.env.POSTERN_GROUP ?? 0);
+const port = 14310 + group * 1000;
+const vite = port + 10;
+const dir = group ? `target/e2e/group-${group}` : "target/e2e";
 // The bridge can run commands, so only this run knows how to talk to it. The workers inherit the variable.
 process.env.POSTERN_TOKEN ??= randomUUID();
 const token = process.env.POSTERN_TOKEN;
 
 export default defineConfig({
   testDir: "tests/e2e",
-  outputDir: "test-results",
+  outputDir: group ? `test-results/group-${group}` : "test-results",
   timeout: 40_000,
   expect: { timeout: 12_000 },
   // Every test shares one engine, and an engine has one vault.
@@ -26,13 +29,19 @@ export default defineConfig({
   webServer: [
     {
       command: "cargo build -q -p postern-server && cargo run -q -p postern-devbridge",
-      env: { POSTERN_DIR: "target/e2e", POSTERN_PORT: String(port), POSTERN_TOKEN: token },
+      env: { POSTERN_DIR: dir, POSTERN_PORT: String(port), POSTERN_TOKEN: token },
       port,
       timeout: 600_000,
     },
     {
-      command: "npx vite",
-      env: { VITE_PORT: String(vite), POSTERN_PORT: String(port), POSTERN_TOKEN: token },
+      // Vite wants to be alone in a project because of its cache. A group brings its own.
+      command: group ? "npx vite --bypass-lock" : "npx vite",
+      env: {
+        VITE_PORT: String(vite),
+        VITE_CACHE: group ? `${dir}/vite` : "",
+        POSTERN_PORT: String(port),
+        POSTERN_TOKEN: token,
+      },
       port: vite,
     },
   ],

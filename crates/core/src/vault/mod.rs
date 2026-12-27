@@ -102,7 +102,8 @@ pub enum Origin {
 
 /// An unlocked vault. Dropping it wipes the key.
 pub struct Vault {
-    path: PathBuf,
+    /// `None` for one that lives in memory only and is gone when it is closed.
+    path: Option<PathBuf>,
     id: String,
     revision: u64,
     kdf: Kdf,
@@ -117,6 +118,32 @@ impl Vault {
     }
 
     pub fn create_with(path: &Path, name: &str, password: &str, kdf: Kdf) -> Result<Self> {
+        let mut vault = Self::temporary()?;
+        vault.keep_with(path, name, password, kdf)?;
+        Ok(vault)
+    }
+
+    /// A vault without a file and without a password. Nothing in it is ever written down.
+    pub fn temporary() -> Result<Self> {
+        let (kdf, key) = (Kdf::generate()?, crypto::random_key()?);
+        // Nobody can open it again, so its key is encrypted with one that is thrown away.
+        let wrapped = crypto::seal(&crypto::random_key()?, key.as_ref(), b"")?;
+        Ok(Self { path: None, id: new_id(), revision: 0, kdf, wrapped, key, doc: Document::default() })
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.path.is_none()
+    }
+
+    /// Gives a temporary vault a file and a password.
+    pub fn keep(&mut self, path: &Path, name: &str, password: &str) -> Result<()> {
+        self.keep_with(path, name, password, Kdf::generate()?)
+    }
+
+    fn keep_with(&mut self, path: &Path, name: &str, password: &str, kdf: Kdf) -> Result<()> {
+        if !self.is_temporary() {
+            return Err(Error::invalid("This vault has a file already."));
+        }
         check_password(password)?;
         if path.exists() {
             return Err(Error::invalid(format!("{} already exists.", path.display())));
@@ -124,14 +151,18 @@ impl Vault {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let id = new_id();
-        let key = crypto::random_key()?;
-        let wrapped = crypto::seal(&kdf.derive(password)?, key.as_ref(), &VaultFile::key_aad(&id, &kdf))?;
-        let doc = Document { name: name.to_owned(), ..Document::default() };
-        let mut vault = Self { path: path.to_owned(), id, revision: 0, kdf, wrapped, key, doc };
-        let _guard = vault.lock_file()?;
-        vault.write()?;
-        Ok(vault)
+        let wrapped = crypto::seal(&kdf.derive(password)?, self.key.as_ref(), &VaultFile::key_aad(&self.id, &kdf))?;
+        let before = (
+            self.path.replace(path.to_owned()),
+            std::mem::replace(&mut self.kdf, kdf),
+            std::mem::replace(&mut self.wrapped, wrapped),
+            std::mem::replace(&mut self.doc.name, name.to_owned()),
+        );
+        let saved = self.lock_file().and_then(|_guard| self.write());
+        if saved.is_err() {
+            (self.path, self.kdf, self.wrapped, self.doc.name) = before;
+        }
+        saved
     }
 
     pub fn unlock(path: &Path, password: &str) -> Result<Self> {
@@ -151,7 +182,7 @@ impl Vault {
 
     fn open_file(path: &Path, file: VaultFile, key: Key) -> Result<Option<Self>> {
         Ok(file.decrypt(&key)?.map(|doc| Self {
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             id: file.id,
             revision: file.revision,
             kdf: file.kdf,
@@ -165,8 +196,8 @@ impl Vault {
         &self.id
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     pub fn data_key(&self) -> &Key {
@@ -206,7 +237,8 @@ impl Vault {
 
     /// Picks up a newer revision written elsewhere. Returns whether anything changed.
     pub fn reload_if_changed(&mut self) -> Result<bool> {
-        let Ok(file) = VaultFile::read(&self.path) else {
+        let Some(path) = &self.path else { return Ok(false) };
+        let Ok(file) = VaultFile::read(path) else {
             // Missing or half-synced: keep what is in memory, the next save writes a complete file.
             return Ok(false);
         };
@@ -250,6 +282,10 @@ impl Vault {
 
     fn write(&mut self) -> Result<()> {
         let (version, revision) = (version_for(&self.doc), self.revision + 1);
+        let Some(path) = self.path.clone() else {
+            self.revision = revision;
+            return Ok(());
+        };
         let plain = Zeroizing::new(serde_json::to_vec(&self.doc)?);
         let file = VaultFile {
             format: FORMAT.into(),
@@ -265,14 +301,14 @@ impl Vault {
                 &VaultFile::payload_aad(version, &self.id, revision, &self.kdf, &self.wrapped),
             )?,
         };
-        self.back_up()?;
-        write_atomic(&self.path, &serde_json::to_vec(&file)?)?;
+        back_up(&path)?;
+        write_atomic(&path, &serde_json::to_vec(&file)?)?;
         self.revision = revision;
         Ok(())
     }
 
     fn lock_file(&self) -> Result<Option<File>> {
-        let path = self.path.with_extension("postern.lock");
+        let Some(path) = self.path.as_ref().map(|p| p.with_extension("postern.lock")) else { return Ok(None) };
         // Some network shares have no lock support. Saving still works there, just without the guard.
         let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(path) else {
             return Ok(None);
@@ -280,30 +316,34 @@ impl Vault {
         Ok(file.lock().is_ok().then_some(file))
     }
 
-    pub fn backup_dir(&self) -> PathBuf {
-        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        self.path.with_file_name(format!("{stem}-backups"))
+    pub fn backup_dir(&self) -> Option<PathBuf> {
+        self.path.as_deref().map(backup_dir)
     }
+}
 
-    fn back_up(&self) -> Result<()> {
-        if !self.path.exists() {
-            return Ok(());
-        }
-        let dir = self.backup_dir();
-        fs::create_dir_all(&dir)?;
-        let mut stamps: Vec<i64> =
-            fs::read_dir(&dir)?.flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok()).collect();
-        stamps.sort_unstable();
-        if stamps.last().is_some_and(|last| now() - last < BACKUP_INTERVAL) {
-            return Ok(());
-        }
-        fs::copy(&self.path, dir.join(format!("{}.postern", now())))?;
-        let excess = (stamps.len() + 1).saturating_sub(BACKUPS_KEPT);
-        for stamp in stamps.iter().take(excess) {
-            let _ = fs::remove_file(dir.join(format!("{stamp}.postern")));
-        }
-        Ok(())
+fn backup_dir(vault: &Path) -> PathBuf {
+    let stem = vault.file_stem().unwrap_or_default().to_string_lossy();
+    vault.with_file_name(format!("{stem}-backups"))
+}
+
+fn back_up(vault: &Path) -> Result<()> {
+    if !vault.exists() {
+        return Ok(());
     }
+    let dir = backup_dir(vault);
+    fs::create_dir_all(&dir)?;
+    let mut stamps: Vec<i64> =
+        fs::read_dir(&dir)?.flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok()).collect();
+    stamps.sort_unstable();
+    if stamps.last().is_some_and(|last| now() - last < BACKUP_INTERVAL) {
+        return Ok(());
+    }
+    fs::copy(vault, dir.join(format!("{}.postern", now())))?;
+    let excess = (stamps.len() + 1).saturating_sub(BACKUPS_KEPT);
+    for stamp in stamps.iter().take(excess) {
+        let _ = fs::remove_file(dir.join(format!("{stamp}.postern")));
+    }
+    Ok(())
 }
 
 fn check_password(password: &str) -> Result<()> {
@@ -490,6 +530,32 @@ mod tests {
         assert!(matches!(Vault::unlock(&path, PASSWORD), Err(Error::WrongPassword)));
         assert!(matches!(Vault::unlock_with_key(&path, old_key), Err(Error::WrongPassword)));
         Vault::unlock(&path, "another long one").unwrap();
+    }
+
+    #[test]
+    fn a_temporary_vault_writes_nothing_until_it_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("kept.postern");
+        let mut vault = Vault::temporary().unwrap();
+        vault
+            .mutate(|d| {
+                d.nodes.push(node("typed-in"));
+                Ok(())
+            })
+            .unwrap();
+        assert!(!vault.reload_if_changed().unwrap() && vault.backup_dir().is_none());
+        assert!(vault.change_password("", "another long one").is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(vault.keep(&path, "Kept", "short").is_err() && vault.is_temporary());
+
+        vault.keep(&path, "Kept", PASSWORD).unwrap();
+        assert!(vault.keep(&dir.path().join("twice.postern"), "Kept", PASSWORD).is_err());
+        let again = Vault::unlock(&path, PASSWORD).unwrap();
+        assert_eq!((again.doc.name.as_str(), again.doc.nodes[0].name.as_str()), ("Kept", "typed-in"));
+        // Neither somebody's existing file nor the open vault suffers from a name that is taken.
+        let mut other = Vault::temporary().unwrap();
+        assert!(other.keep(&path, "Other", PASSWORD).is_err() && other.is_temporary());
+        assert_eq!(Vault::unlock(&path, PASSWORD).unwrap().doc.name, "Kept");
     }
 
     #[test]

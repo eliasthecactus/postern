@@ -39,12 +39,27 @@ export function openLink(url: string) {
   else window.open(url, "_blank", "noopener");
 }
 
-export async function toggleFullscreen() {
-  if (inApp) {
-    const window = getCurrentWindow();
-    await window.setFullscreen(!(await window.isFullscreen()));
-  } else if (document.fullscreenElement) await document.exitFullscreen();
-  else await document.documentElement.requestFullscreen();
+export async function setFullscreen(on: boolean) {
+  if (inApp) await getCurrentWindow().setFullscreen(on);
+  else if (on) await document.documentElement.requestFullscreen();
+  else if (document.fullscreenElement) await document.exitFullscreen();
+}
+
+/** Tells when the window leaves full screen in another way, such as the green button of macOS. */
+export function onFullscreen(handler: (full: boolean) => void) {
+  let was = false;
+  // Getting there takes a moment, with changes of the size on the way.
+  const look = async () => {
+    const full = inApp ? await getCurrentWindow().isFullscreen() : !!document.fullscreenElement;
+    if (full !== was) handler(full);
+    was = full;
+  };
+  const changed = () => void look();
+  for (const name of ["resize", "fullscreenchange"]) addEventListener(name, changed);
+  changed();
+  return () => {
+    for (const name of ["resize", "fullscreenchange"]) removeEventListener(name, changed);
+  };
 }
 
 /** Files dragged in from the desktop. Returns a function that stops listening. */

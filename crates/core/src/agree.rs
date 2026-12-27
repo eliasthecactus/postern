@@ -126,9 +126,16 @@ impl<'a> Book<'a> {
             return Some((json!("own"), "Login: your own".into()));
         }
         let (secret, provider) = self.secret(auth?)?;
-        let facts = json!([provider.id, provider.url, secret.secret_id, secret.username, secret.domain]);
-        let line =
+        let mut facts = vec![&provider.id, &provider.url, &secret.secret_id, &secret.username, &secret.domain];
+        let mut line =
             format!("Login: secret {} from {}, with your account", plain(&secret.secret_id), plain(&provider.url));
+        // Without the proxy, the password goes to the server itself.
+        let proxy = "proxy".to_owned();
+        if secret.proxy {
+            facts.push(&proxy);
+            line.push_str(", through its proxy");
+        }
+        let facts = json!(facts);
         Some((facts, line))
     }
 

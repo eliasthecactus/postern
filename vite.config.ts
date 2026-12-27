@@ -8,6 +8,7 @@ export default defineConfig(({ command }) => ({
   // For the development bridge only. A build never contains one.
   define: { __BRIDGE_TOKEN__: JSON.stringify(command === "serve" ? (process.env.POSTERN_TOKEN ?? "") : "") },
   clearScreen: false,
+  cacheDir: process.env.VITE_CACHE || undefined,
   server: {
     host: "127.0.0.1",
     port: Number(process.env.VITE_PORT ?? 1420),

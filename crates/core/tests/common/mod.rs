@@ -142,10 +142,12 @@ impl View {
     }
 
     /// Waits for the session to connect and fails with its message if it does not.
-    pub async fn connected(&self) {
+    /// Returns the name of the account that is shown.
+    pub async fn connected(&self) -> String {
         self.until("a state", |s| s.events.iter().any(|e| e["type"] == "status" && e["state"] != "connecting")).await;
         let events = self.state.lock().unwrap().events.clone();
-        assert!(events.iter().any(|e| e["state"] == "connected"), "{events:?}");
+        let connected = events.iter().find(|e| e["state"] == "connected").unwrap_or_else(|| panic!("{events:?}"));
+        connected["username"].as_str().unwrap_or_default().to_owned()
     }
 
     /// Waits for the end and returns the last status event.

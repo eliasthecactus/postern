@@ -1,7 +1,7 @@
 //! The engine's shared state: the open vault, settings, prompts, sessions and PAM logins.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -12,14 +12,16 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{
+    args::Invocation,
     clipboard::Clipboard,
     error::{Error, Result},
     events::Emit,
     model::*,
-    pam::{Lease, PamClient},
+    pam::{Lease, PamClient, Proxied},
     platform::PlatformClient,
     prompt::{Field, Prompt, Prompter},
     secret,
@@ -39,14 +41,26 @@ pub struct Settings {
     pub recent_vaults: Vec<PathBuf>,
     /// Vault ids whose key is in this device's keychain.
     pub device_unlock: Vec<String>,
+    /// Keys by vault id, sealed so that only Touch ID or Windows Hello on this computer opens them.
+    pub biometric_unlock: BTreeMap<String, String>,
     /// Zero turns automatic locking off.
     pub auto_lock_minutes: u32,
     pub clipboard_clear_seconds: u32,
     pub log_dir: Option<PathBuf>,
     /// Hashes of external commands the user has agreed to run.
     pub trusted_programs: Vec<String>,
+    /// Whether the links of a Secret Server's website are for us.
+    pub website_launcher: WebsiteLauncher,
     /// Appearance and behaviour owned by the UI.
     pub ui: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebsiteLauncher {
+    pub on: bool,
+    /// Who had the links before, in the words of the operating system. They get them back.
+    pub before: Option<String>,
 }
 
 impl Default for Settings {
@@ -55,10 +69,12 @@ impl Default for Settings {
             vault_path: None,
             recent_vaults: Vec::new(),
             device_unlock: Vec::new(),
+            biometric_unlock: BTreeMap::new(),
             auto_lock_minutes: 15,
             clipboard_clear_seconds: 30,
             log_dir: None,
             trusted_programs: Vec::new(),
+            website_launcher: WebsiteLauncher::default(),
             ui: json!({}),
         }
     }
@@ -77,7 +93,23 @@ pub struct Core {
     pub(crate) platforms: Mutex<HashMap<String, Arc<PlatformClient>>>,
     pub(crate) imports: Mutex<HashMap<String, crate::import::Imported>>,
     pub(crate) shares: Shares,
+    owner: Mutex<Owner>,
+    invocations: Mutex<Vec<Invocation>>,
     last_activity: AtomicI64,
+}
+
+/// The vault that the open sessions belong to. They outlive its lock, but not the opening of another vault:
+/// anyone at the lock screen can create one of their own.
+#[derive(Default)]
+struct Owner {
+    /// Known by a hash of the key, since the id is readable in the file and could be copied.
+    vault: Option<[u8; 32]>,
+    /// Counts the owners, so that the UI knows when to let go of its tabs.
+    count: u64,
+}
+
+fn fingerprint(vault: &Vault) -> [u8; 32] {
+    Sha256::digest(vault.data_key().as_ref()).into()
 }
 
 /// Credentials ready to use, plus the PAM check-out to hand back afterwards.
@@ -85,6 +117,14 @@ pub struct Core {
 pub struct Resolved {
     pub login: Login,
     pub lease: Option<Lease>,
+}
+
+pub(crate) fn needs_a_vault() -> Error {
+    Error::invalid("This needs a vault. Save what you have as one first.")
+}
+
+fn already_open() -> Error {
+    Error::invalid("Another vault is open already.")
 }
 
 fn foreign(what: &str) -> Error {
@@ -110,8 +150,28 @@ impl Core {
             platforms: Mutex::default(),
             imports: Mutex::default(),
             shares: Shares::default(),
+            owner: Mutex::default(),
+            invocations: Mutex::default(),
             last_activity: AtomicI64::new(now()),
         })
+    }
+
+    /// Hands what the command line asked for to the window, now or as soon as it is there.
+    pub fn invoke(&self, invocation: Invocation) {
+        self.invocations.lock().unwrap().push(invocation);
+        (self.emit)("invocation", json!({}));
+    }
+
+    pub(crate) fn take_invocations(&self) -> Vec<Invocation> {
+        let mut taken = std::mem::take(&mut *self.invocations.lock().unwrap());
+        // The same file can be written in several ways. The window knows it by the one in the settings.
+        let current = self.vault_path();
+        for path in taken.iter_mut().filter_map(|i| i.vault.as_mut()) {
+            if current.canonicalize().is_ok_and(|c| path.canonicalize().is_ok_and(|p| p == c)) {
+                path.clone_from(&current);
+            }
+        }
+        taken
     }
 
     // Settings
@@ -142,17 +202,18 @@ impl Core {
         let path = self.vault_path();
         let vault = self.vault.read().unwrap();
         let settings = self.settings();
-        let device = !settings.device_unlock.is_empty()
-            && std::fs::read(&path)
-                .ok()
-                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-                .and_then(|file| file["id"].as_str().map(|id| settings.device_unlock.iter().any(|d| d == id)))
-                .unwrap_or(false);
+        let known = !settings.device_unlock.is_empty() || !settings.biometric_unlock.is_empty();
+        let id = if known { vault_id(&path).unwrap_or_default() } else { String::new() };
+        let biometry = postern_biometry::name();
         json!({
             "vaultPath": path,
             "vaultExists": path.exists(),
             "unlocked": vault.is_some(),
-            "deviceUnlock": device,
+            "temporary": vault.as_ref().is_some_and(Vault::is_temporary),
+            "owner": self.owner.lock().unwrap().count,
+            "deviceUnlock": settings.device_unlock.contains(&id),
+            "biometry": biometry,
+            "biometricUnlock": biometry.is_some() && settings.biometric_unlock.contains_key(&id),
             "recentVaults": settings.recent_vaults.iter().filter(|p| p.exists()).collect::<Vec<_>>(),
             "version": env!("CARGO_PKG_VERSION"),
             "platform": std::env::consts::OS,
@@ -160,6 +221,9 @@ impl Core {
     }
 
     pub fn create_vault(&self, path: Option<PathBuf>, name: &str, password: &str) -> Result<()> {
+        if self.is_unlocked() {
+            return Err(already_open());
+        }
         let path = path.unwrap_or_else(|| self.vault_path());
         let vault = Vault::create(&path, name, password)?;
         self.adopt(vault)
@@ -169,17 +233,57 @@ impl Core {
         self.adopt(Vault::unlock(&self.vault_path(), password)?)
     }
 
+    /// Opens a vault that is never written down, to connect without having one.
+    pub fn open_temporary(&self) -> Result<()> {
+        self.adopt(Vault::temporary()?)
+    }
+
+    /// Turns the temporary vault into a real one. Its sessions go on.
+    pub fn keep_vault(&self, path: Option<PathBuf>, name: &str, password: &str) -> Result<()> {
+        let path = path.unwrap_or_else(|| self.vault_path());
+        self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.keep(&path, name, password)?;
+        self.remember(path)?;
+        (self.emit)("vault-changed", json!({}));
+        Ok(())
+    }
+
     fn adopt(&self, vault: Vault) -> Result<()> {
-        let path = vault.path().to_owned();
-        *self.vault.write().unwrap() = Some(vault);
+        let path = vault.path().map(Path::to_owned);
+        {
+            let mut guard = self.vault.write().unwrap();
+            // Someone may answer the question for their finger when another vault has long been opened. That one
+            // stays, together with its sessions.
+            if let Some(open) = guard.as_ref() {
+                return if fingerprint(open) == fingerprint(&vault) { Ok(()) } else { Err(already_open()) };
+            }
+            self.own(Some(fingerprint(&vault)));
+            *guard = Some(vault);
+        }
         self.touch();
+        path.map_or(Ok(()), |path| self.remember(path))
+    }
+
+    /// Ends every session when the vault that comes is not the one they belong to.
+    fn own(&self, vault: Option<[u8; 32]>) {
+        let mut owner = self.owner.lock().unwrap();
+        if owner.vault == vault {
+            return;
+        }
+        for (_, session) in self.sessions.lock().unwrap().drain() {
+            session.cancel.cancel();
+        }
+        self.connections.lock().unwrap().clear();
+        *owner = Owner { vault, count: owner.count + 1 };
+    }
+
+    fn remember(&self, path: PathBuf) -> Result<()> {
         self.update_settings(|s| {
             s.recent_vaults.retain(|p| p != &path);
             s.recent_vaults.insert(0, path.clone());
             s.recent_vaults.truncate(8);
             s.vault_path = Some(path);
-        })?;
-        Ok(())
+        })
+        .map(drop)
     }
 
     /// Points at another vault file and leaves it locked.
@@ -193,13 +297,25 @@ impl Core {
     }
 
     pub fn lock(&self) {
-        *self.vault.write().unwrap() = None;
+        // Nobody can come back to a temporary vault, so what was opened with it ends too.
+        let ended = self.vault.write().unwrap().take().is_some_and(|v| v.is_temporary());
+        if ended {
+            self.own(None);
+        }
+        for session in self.sessions.lock().unwrap().values() {
+            session.forget_password();
+        }
         self.shares.stop();
-        self.pam.lock().unwrap().clear();
+        let clients = std::mem::take(&mut *self.pam.lock().unwrap());
+        clients.values().for_each(|client| client.close());
         self.platforms.lock().unwrap().clear();
         self.imports.lock().unwrap().clear();
         self.prompter.cancel_all();
-        (self.emit)("locked", json!({}));
+        (self.emit)("locked", json!({ "ended": ended }));
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.vault.read().unwrap().as_ref().is_some_and(Vault::is_temporary)
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -213,7 +329,9 @@ impl Core {
     /// Locks after the configured idle time. Called every few seconds by the host application.
     pub fn tick(&self) {
         let minutes = i64::from(self.settings().auto_lock_minutes);
-        if minutes > 0 && self.is_unlocked() && now() - self.last_activity.load(Ordering::Relaxed) >= minutes * 60 {
+        // Without a password there would be no way back.
+        let lockable = self.is_unlocked() && !self.is_temporary();
+        if minutes > 0 && lockable && now() - self.last_activity.load(Ordering::Relaxed) >= minutes * 60 {
             self.lock();
             return;
         }
@@ -233,42 +351,92 @@ impl Core {
         let mut guard = self.vault.write().unwrap();
         let vault = guard.as_mut().ok_or(Error::Locked)?;
         vault.change_password(current, new)?;
-        if self.settings().device_unlock.iter().any(|id| id == vault.id()) {
-            keychain_set(vault.id(), vault.data_key())?;
+        self.owner.lock().unwrap().vault = Some(fingerprint(vault));
+        let (id, key, settings) = (vault.id().to_owned(), vault.data_key().clone(), self.settings());
+        // Windows asks a person for the next step, and the vault must not wait for them.
+        drop(guard);
+        if settings.device_unlock.contains(&id) {
+            keychain_set(&id, &key)?;
+        }
+        // The old key opens nothing any more. If the new one cannot be kept, the master password still works.
+        if settings.biometric_unlock.contains_key(&id) {
+            let sealed = postern_biometry::seal(&id, &key).ok();
+            self.update_settings(|s| match sealed {
+                Some(sealed) => drop(s.biometric_unlock.insert(id, B64.encode(sealed))),
+                None => drop(s.biometric_unlock.remove(&id)),
+            })?;
         }
         Ok(())
     }
 
-    pub fn set_device_unlock(&self, enabled: bool) -> Result<()> {
-        let guard = self.vault.read().unwrap();
-        let vault = guard.as_ref().ok_or(Error::Locked)?;
-        let id = vault.id().to_owned();
-        if enabled {
-            keychain_set(&id, vault.data_key())?;
-        } else if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &id) {
+    /// Chooses how the vault opens without the master password: `off`, `device` for whoever uses this account,
+    /// or `biometric` after a check of the person. Only one at a time, since the weaker one would decide.
+    pub fn set_quick_unlock(&self, how: &str) -> Result<()> {
+        let (id, key) = self.with_vault(|vault| {
+            if vault.is_temporary() {
+                return Err(needs_a_vault());
+            }
+            Ok((vault.id().to_owned(), vault.data_key().clone()))
+        })?;
+        let sealed = match how {
+            "off" => None,
+            "device" => {
+                keychain_set(&id, &key)?;
+                None
+            }
+            "biometric" => Some(postern_biometry::seal(&id, &key).map_err(biometry_failed)?),
+            _ => return Err(Error::invalid("Unknown way to unlock.")),
+        };
+        if how != "device"
+            && let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &id)
+        {
             let _ = entry.delete_credential();
+        }
+        if sealed.is_none() && self.settings().biometric_unlock.contains_key(&id) {
+            postern_biometry::forget(&id);
         }
         self.update_settings(|s| {
             s.device_unlock.retain(|d| d != &id);
-            if enabled {
-                s.device_unlock.push(id);
+            s.biometric_unlock.remove(&id);
+            match sealed {
+                Some(sealed) => drop(s.biometric_unlock.insert(id, B64.encode(sealed))),
+                None if how == "device" => s.device_unlock.push(id),
+                None => {}
             }
-        })?;
-        Ok(())
+        })
+        .map(drop)
     }
 
     pub fn unlock_with_device(&self) -> Result<()> {
         let path = self.vault_path();
-        let file: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        let id = file["id"].as_str().unwrap_or_default();
-        let stored = keyring::Entry::new(KEYCHAIN_SERVICE, id)
+        let id = vault_id(&path)?;
+        let stored = keyring::Entry::new(KEYCHAIN_SERVICE, &id)
             .and_then(|e| e.get_password())
             .map(Zeroizing::new)
             .map_err(|e| Error::Auth(format!("The system keychain did not return the key: {e}")))?;
         let raw = Zeroizing::new(B64.decode(stored.as_bytes()).unwrap_or_default());
         let key: [u8; 32] =
             raw.as_slice().try_into().map_err(|_| Error::Auth("The key in the system keychain is damaged.".into()))?;
-        self.adopt(Vault::unlock_with_key(&path, Zeroizing::new(key))?)
+        self.unlock_with_key(&path, Zeroizing::new(key))
+    }
+
+    /// Asks for the finger or face and waits for it.
+    pub fn unlock_with_biometry(&self) -> Result<()> {
+        let path = self.vault_path();
+        let id = vault_id(&path)?;
+        let sealed = self.settings().biometric_unlock.get(&id).and_then(|s| B64.decode(s).ok());
+        let sealed = sealed.ok_or_else(|| Error::NotFound("A key for this vault".into()))?;
+        let key = postern_biometry::open(&id, &sealed, "unlock your vault").map_err(biometry_failed)?;
+        self.unlock_with_key(&path, key)
+    }
+
+    fn unlock_with_key(&self, path: &Path, key: Zeroizing<[u8; 32]>) -> Result<()> {
+        self.adopt(Vault::unlock_with_key(path, key).map_err(|e| match e {
+            Error::WrongPassword => Error::Auth(
+                "The master password was changed on another computer. Use it once, then turn this on again.".into(),
+            ),
+            other => other,
+        })?)
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&Document) -> Result<T>) -> Result<T> {
@@ -440,6 +608,32 @@ impl Core {
         }
     }
 
+    /// The secret of an entry that goes through the proxy of Secret Server.
+    fn proxied(&self, node: &Node) -> Result<Option<PamRef>> {
+        let secret = match self.effective_auth(node)? {
+            Auth::Pam { secret } => secret,
+            Auth::Saved { credential_id } => match self.credential_login(&credential_id)? {
+                CredentialSource::Pam { secret } => secret,
+                CredentialSource::Login { .. } => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(secret).filter(|s| s.proxy))
+    }
+
+    pub fn is_proxied(&self, node: &Node) -> Result<bool> {
+        Ok(self.proxied(node)?.is_some())
+    }
+
+    /// Where to connect to, and with which login, when the login of an entry is a secret that goes through the proxy
+    /// of Secret Server.
+    pub async fn through_proxy(&self, node: &Node, session: Option<&str>) -> Result<Option<Proxied>> {
+        let Some(secret) = self.proxied(node)? else { return Ok(None) };
+        self.agree(node, false, session, false).await?;
+        let client = self.pam_client(&secret.provider_id)?;
+        client.proxy(&secret.secret_id, node, &self.prompter, session).await.map(Some)
+    }
+
     async fn fetch_pam(&self, secret: &PamRef, session: Option<&str>) -> Result<Resolved> {
         let client = self.pam_client(&secret.provider_id)?;
         let mut resolved = client.fetch(&secret.secret_id, &self.prompter, session).await?;
@@ -462,7 +656,9 @@ impl Core {
             return Ok(client.clone());
         }
         let client = Arc::new(PamClient::new(provider)?);
-        clients.insert(id.to_owned(), client.clone());
+        if let Some(old) = clients.insert(id.to_owned(), client.clone()) {
+            old.close();
+        }
         Ok(client)
     }
 
@@ -539,6 +735,26 @@ impl Core {
             }
             Ok(())
         });
+    }
+}
+
+/// The id of a vault, which is readable without opening it.
+fn vault_id(path: &Path) -> Result<String> {
+    let file: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    file["id"].as_str().map(str::to_owned).ok_or_else(|| Error::BadVault("unreadable header".into()))
+}
+
+fn biometry_failed(failure: postern_biometry::Failure) -> Error {
+    use postern_biometry::Failure;
+    let name = postern_biometry::name().unwrap_or("The check of your finger or face");
+    match failure {
+        Failure::Cancelled => Error::Cancelled,
+        Failure::LockedOut => {
+            Error::Auth(format!("{name} is blocked after too many tries. Use the master password this time."))
+        }
+        Failure::Refused => Error::Auth(format!(
+            "{name} does not open this vault any more. That happens after fingerprints were added or removed. Use the master password, then turn it on again."
+        )),
     }
 }
 

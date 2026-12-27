@@ -30,7 +30,7 @@ xattr -d com.apple.quarantine /Applications/Postern.app
 
 **Unlocking with this device does not work on Linux.** It needs a keyring service such as GNOME Keyring or KWallet.
 
-**I forgot the master password.** There is no way back into the vault. If you used **Unlock with this device**, open it that way and make an [export](/guide/import#export), then create a new vault from it.
+**I forgot the master password.** There is no way back into the vault. If [Touch ID, Windows Hello or this computer](/security#without-the-master-password) can open it, open it that way and make an [export](/guide/import#export), then create a new vault from it.
 
 ## Shared vaults
 

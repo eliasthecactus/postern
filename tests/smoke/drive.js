@@ -71,6 +71,44 @@
       }
     }
 
+    // The keyboard and mouse of a person are out of reach here, so the drag consists of made-up events.
+    const tab = document.querySelector("[role=tab][aria-selected=true]");
+    const area = document.querySelector("[data-workspace]").getBoundingClientRect();
+    const point = (type, target, x, y) =>
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+    const from = tab.getBoundingClientRect();
+    const edge = area.left + area.width * 0.9;
+    if (document.querySelectorAll("[role=tab]").length === 1) {
+      row("shell").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await until("a second tab", () => document.querySelectorAll("[role=tab]").length === 2);
+      await wait(1000);
+    }
+    const before = document.querySelectorAll("[role=tab]").length;
+    point("pointerdown", document.querySelector("[role=tab][aria-selected=true]"), from.left + 20, from.top + 10);
+    point("pointermove", window, edge - 20, area.top + area.height / 2);
+    point("pointermove", window, edge, area.top + area.height / 2);
+    await until("where the tab would go", () => document.querySelector(".drop-zone"));
+    point("pointerup", window, edge, area.top + area.height / 2);
+    await until("two sessions side by side", () => document.querySelectorAll(".pane:not(.hidden)").length === 2);
+    await until("one tab less", () => document.querySelectorAll("[role=tab]").length === before - 1);
+
+    // run.mjs starts the app once more with an address. That has to end up in this window.
+    await rpc("settings.set", { patch: { ui: { theme: "dark", ready: true } } });
+    await until("what the second start asked for", () =>
+      [...document.querySelectorAll("[role=tab]")].some((t) => t.textContent.includes("127.0.0.1")),
+    );
+
+    // Locking the key away needs no finger, only opening it does.
+    const { biometry } = await rpc("app.status");
+    log.push(`ok: biometry is ${biometry ?? "not there"}`);
+    if (biometry === "Touch ID") {
+      await rpc("vault.quickUnlock", { how: "biometric" });
+      const on = (await rpc("app.status")).biometricUnlock;
+      await rpc("vault.quickUnlock", { how: "off" });
+      const off = !(await rpc("app.status")).biometricUnlock;
+      log.push(`${on && off ? "ok" : "problem"}: the key goes into the chip and out again`);
+    }
+
     // A terminal that comes back to the front must have a canvas of the right size.
     row("shell").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await wait(1500);
