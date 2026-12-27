@@ -5253,7 +5253,7 @@ dependencies = [
 
 [[package]]
 name = "postern"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -5278,7 +5278,7 @@ dependencies = [
 
 [[package]]
 name = "postern-biometry"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.4",
@@ -5289,7 +5289,7 @@ dependencies = [
 
 [[package]]
 name = "postern-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -5351,7 +5351,7 @@ dependencies = [
 
 [[package]]
 name = "postern-devbridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -5364,7 +5364,7 @@ dependencies = [
 
 [[package]]
 name = "postern-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -5389,7 +5389,7 @@ dependencies = [
 
 [[package]]
 name = "postern-share"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",

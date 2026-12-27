@@ -61,7 +61,7 @@ Each update carries a signature that the app verifies before it installs anythin
 Every file is built on GitHub from the public source code, and GitHub signs a statement about it. With the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Postern_0.2.0_x64-setup.exe --repo eliasthecactus/postern
+gh attestation verify Postern_0.3.0_x64-setup.exe --repo eliasthecactus/postern
 ```
 
 The file `SHA256SUMS` of each release has the checksums of all files.

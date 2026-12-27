@@ -92,7 +92,7 @@ Postern sends no statistics and has no account. The only request it makes by its
 
 ## Holes that were found
 
-**In 0.1.0 and 0.2.0, fixed since:** someone at your unlocked computer could get to the sessions behind Postern's lock screen. They only had to create or open another vault there, with a password of their own. The locked vault itself stayed closed, but its open terminals and desktops could be seen and used. Now they end as soon as another vault is opened.
+**In 0.1.0 and 0.2.0, fixed in 0.3.0:** someone at your unlocked computer could get to the sessions behind Postern's lock screen. They only had to create or open another vault there, with a password of their own. The locked vault itself stayed closed, but its open terminals and desktops could be seen and used. Now they end as soon as another vault is opened.
 
 ## Reviews
 

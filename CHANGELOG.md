@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Security
 - **Sessions behind the lock screen were reachable.** Whoever sat at your computer could create or open another vault at the lock screen and then see and use the sessions of the locked one. They now end when another vault is opened. This affects 0.1.0 and 0.2.0, so please update.
 - A leftover from development let the interface ask the engine for the stored secrets of a shared entry. Nothing used it, and it is gone. This affects 0.2.0
