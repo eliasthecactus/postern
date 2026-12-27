@@ -48,7 +48,7 @@ num-bigint = "0.5"
 # Protocols
 russh = { version = "0.67", features = ["cipher-3des"] }
 russh-sftp = "4"
-ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "clipboard", "gateway", "rdpdr", "smartcard", "vmconnect"] }
+ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "clipboard", "gateway", "rdpdr", "vmconnect"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-core = { version = "0.3", features = ["alloc"] }
 ironrdp-rdpdr = "0.10"
@@ -84,3 +84,7 @@ tokio = { workspace = true, features = ["test-util"] }
 postern-server = { path = "../server" }
 rand = "0.10"
 wiremock = "0.6"
+
+# Brings a DNS library with known flaws along, which would answer for the system on Linux. On Windows nothing calls it.
+[target.'cfg(windows)'.dependencies]
+ironrdp-client = { version = "0.3", default-features = false, features = ["smartcard"] }

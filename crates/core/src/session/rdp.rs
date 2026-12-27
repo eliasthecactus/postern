@@ -240,8 +240,11 @@ async fn connect(
     builder = builder
         .with_rdpdr(devices.is_some())
         .with_ports(false)
-        .with_printers(devices.as_ref().is_some_and(|d| d.printers))
-        .with_smartcard(devices.as_ref().is_some_and(|d| d.smart_card));
+        .with_printers(devices.as_ref().is_some_and(|d| d.printers));
+    #[cfg(windows)]
+    {
+        builder = builder.with_smartcard(devices.as_ref().is_some_and(|d| d.smart_card));
+    }
     if !login.domain.is_empty() {
         builder = builder.with_domain(&login.domain);
     }
