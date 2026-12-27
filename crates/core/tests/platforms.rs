@@ -133,6 +133,8 @@ async fn proxmox_lists_switches_and_opens_consoles() {
     // The text console of a container.
     let view = rig.open(json!({ "nodeId": db["id"], "cols": 100, "rows": 30 }));
     view.connected().await;
+    // `login` throws away what is typed before the shell is there.
+    view.until_text("$ ").await;
     view.type_text("stty size; echo gr\u{fc}n\n").await;
     view.until_text("30 100").await;
     view.until_text("gr\u{fc}n").await;
