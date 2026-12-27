@@ -5239,7 +5239,7 @@ dependencies = [
  "ironrdp-tls",
  "keyring",
  "md-5 0.11.0",
- "num-bigint 0.4.8",
+ "num-bigint 0.5.1",
  "pbkdf2",
  "portable-pty",
  "quick-xml 0.43.0",

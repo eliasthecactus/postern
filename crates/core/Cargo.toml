@@ -41,7 +41,7 @@ hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
 md-5 = "0.11"
-num-bigint = "0.4"
+num-bigint = "0.5"
 
 # Protocols
 russh = { version = "0.67", features = ["cipher-3des"] }
