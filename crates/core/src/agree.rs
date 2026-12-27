@@ -127,7 +127,8 @@ impl<'a> Book<'a> {
         }
         let (secret, provider) = self.secret(auth?)?;
         let facts = json!([provider.id, provider.url, secret.secret_id, secret.username, secret.domain]);
-        let line = format!("Login: secret {} from {}, with your account", plain(&secret.secret_id), plain(&provider.url));
+        let line =
+            format!("Login: secret {} from {}, with your account", plain(&secret.secret_id), plain(&provider.url));
         Some((facts, line))
     }
 
@@ -216,9 +217,10 @@ impl<'a> Book<'a> {
                     ForwardKind::Dynamic => format!("Tunnel: {from} here is a proxy into that network{start}"),
                 });
             }
-            let tunnels = ssh.forwards.iter().map(|f| {
-                json!([f.kind, f.bind_host, f.bind_port, f.target_host, f.target_port, f.auto_start])
-            });
+            let tunnels = ssh
+                .forwards
+                .iter()
+                .map(|f| json!([f.kind, f.bind_host, f.bind_port, f.target_host, f.target_port, f.auto_start]));
             facts["tunnels"] = tunnels.collect();
             if ssh.agent_forwarding {
                 (facts["agent"], needed) = (true.into(), true);
@@ -230,7 +232,8 @@ impl<'a> Book<'a> {
             facts,
             login: auth.filter(|_| mine),
             title: format!("Connect to {} like this?", plain(&node.name)),
-            message: "Others can change this entry of a shared vault. You are asked once, and again after a change.".into(),
+            message: "Others can change this entry of a shared vault. You are asked once, and again after a change."
+                .into(),
             detail,
         })
     }
@@ -274,7 +277,8 @@ impl<'a> Book<'a> {
             facts,
             login: mine.then_some(auth),
             title: format!("Sign in to {} with your login?", plain(&folder.name)),
-            message: "Others can change this folder of a shared vault. You are asked once, and again after a change.".into(),
+            message: "Others can change this folder of a shared vault. You are asked once, and again after a change."
+                .into(),
             detail,
         })
     }

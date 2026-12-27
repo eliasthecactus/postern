@@ -57,6 +57,10 @@ pub struct Share {
     pub synced: BTreeMap<String, Synced>,
     /// The run of the server, and the version of the app, for which everything was compared last.
     pub run: String,
+    /// The latest epoch in which everything on the server was read. Nothing new can come from an earlier one.
+    pub read: u32,
+    /// We are about to leave, and want to keep the entries.
+    pub keep: bool,
     /// The latest entries of the member list, for a server that lost them.
     pub log: Vec<Signed>,
     /// The seeds of invites that were made here, to show their codes again.
@@ -71,6 +75,20 @@ impl Share {
     pub fn can_edit(&self) -> bool {
         self.role() >= Some(Role::Editor)
     }
+}
+
+/// Why the latest version on the server is not in this vault.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Gap {
+    #[default]
+    None,
+    /// Something that is not in the shared vault has the same id.
+    Taken,
+    /// This version of the app does not understand it.
+    Newer,
+    /// It is damaged, or not by someone who may write.
+    Broken,
 }
 
 /// The state of an entry that this vault and the server agree on.
@@ -88,6 +106,7 @@ pub struct Synced {
     pub raw: Secret,
     pub by: String,
     pub at: i64,
+    pub gap: Gap,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

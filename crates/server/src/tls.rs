@@ -33,9 +33,10 @@ impl Tls {
             None => {
                 let files = (data.join("server.crt"), data.join("server.key"));
                 if !files.0.exists() || !files.1.exists() {
-                    std::fs::create_dir_all(data)?;
+                    crate::private_dir(data)?;
                     let made = rcgen::generate_simple_self_signed(["postern-server".to_owned()])?;
-                    write_private(&files.1, &made.signing_key.serialize_pem())?;
+                    crate::private(&files.1)?;
+                    std::fs::write(&files.1, made.signing_key.serialize_pem())?;
                     std::fs::write(&files.0, made.cert.pem())?;
                 }
                 files
@@ -80,14 +81,4 @@ fn load(certificate: &Path, key: &Path) -> Result<Loaded> {
         .with_no_client_auth()
         .with_single_cert(chain, key)?;
     Ok(Loaded { acceptor: TlsAcceptor::from(Arc::new(config)), fingerprint, changed })
-}
-
-fn write_private(path: &Path, text: &str) -> Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(text.as_bytes())?;
-    Ok(())
 }

@@ -50,7 +50,8 @@ impl Person {
         if self.name.trim().is_empty() || self.name.chars().count() > 80 || self.name.chars().any(char::is_control) {
             return Err(Error::Refused("Enter a name with at most 80 characters."));
         }
-        crypto::decode_key(&self.lock)?;
+        // One unusable key would make every new key for the vault fail.
+        crypto::check_lock(&self.lock)?;
         crypto::verify(&self.id, &self.proof, "person", &[space, &self.lock, &self.name])
     }
 }
@@ -101,7 +102,7 @@ pub enum Op {
     Role {
         id: String,
         role: Role,
-        /// Needed if the right to change entries ends.
+        /// Needed if the right to change entries ends, or an invite that contains the key.
         rotation: Option<Rotation>,
     },
     Remove {
@@ -239,6 +240,13 @@ impl Roster {
         members.chain(invites.map(|(id, i)| (id.as_str(), i.lock.as_str()))).collect()
     }
 
+    /// Whether a new role for someone needs a new key.
+    pub fn needs_rotation(&self, id: &str, role: Role) -> bool {
+        let before = self.role(id).unwrap_or_default();
+        let ends = before >= Role::Editor && role < Role::Editor;
+        ends || (role < before && self.clone().forget_invites(id))
+    }
+
     /// Prepares the next entry.
     pub fn sign(&self, by: &Identity, at: i64, op: Op) -> Signed {
         let entry = Entry { n: self.next, prev: self.head.clone(), at, by: by.id(), op };
@@ -252,7 +260,7 @@ impl Roster {
         match without {
             Without::Nobody => {}
             Without::Member(id) => after.end(id, epoch),
-            Without::Rights(id) => after.forget_invites(id),
+            Without::Rights(id) => drop(after.forget_invites(id)),
             Without::Invite(id) => drop(after.invites.remove(id)),
         }
         let keys = after
@@ -328,7 +336,7 @@ impl Roster {
             Op::Create { .. } | Op::Leave {} => unreachable!(),
             Op::Invite { id, lock, role, approval, uses, expires, key } => {
                 crypto::decode_key(id)?;
-                crypto::decode_key(lock)?;
+                crypto::check_lock(lock)?;
                 if self.invites.contains_key(id) || self.members.contains_key(id) || key.is_none() != *approval {
                     return Err(Error::Malformed);
                 }
@@ -357,6 +365,7 @@ impl Roster {
                 self.add(person, *role, invite, entry.at)?;
             }
             Op::Role { id, role, rotation } => {
+                let needed = self.needs_rotation(id, *role);
                 let member = self.members.get_mut(id).filter(|m| m.active);
                 let member = member.ok_or(Error::Refused("This person is not a member."))?;
                 let before = std::mem::replace(&mut member.role, *role);
@@ -371,7 +380,7 @@ impl Roster {
                 if *role < before {
                     self.forget_invites(id);
                 }
-                self.rotate_if(could && !can, rotation.as_ref(), entry.at)?;
+                self.rotate_if(needed, rotation.as_ref(), entry.at)?;
                 self.still_has_an_owner()?;
             }
             Op::Remove { id, rotation } => {
@@ -422,9 +431,13 @@ impl Roster {
     }
 
     /// Ends the invites whose code this person knows. They could come back with one, or read the next key.
-    fn forget_invites(&mut self, id: &str) {
+    /// `true` says that the key was in one of them.
+    fn forget_invites(&mut self, id: &str) -> bool {
         let used = self.members.get(id).map(|m| m.invite.clone()).unwrap_or_default();
-        self.invites.retain(|invite, i| i.by != id && (i.approval || *invite != used));
+        let known = |invite: &String, i: &Invite| i.by == id || (!i.approval && *invite == used);
+        let with_key = self.invites.iter().any(|(invite, i)| !i.approval && known(invite, i));
+        self.invites.retain(|invite, i| !known(invite, i));
+        with_key
     }
 
     fn rotate_if(&mut self, needed: bool, rotation: Option<&Rotation>, at: i64) -> Result<()> {
@@ -694,13 +707,35 @@ mod tests {
     }
 
     #[test]
-    fn invites_end_with_the_rights_of_their_owner() {
+    fn a_key_that_can_receive_nothing_is_refused() {
         let mut v = vault();
-        let olga = v.owner.me.id();
-        let ben = someone("Ben");
+        let zoe = Identity::generate();
+        // The neutral point of the curve and one of order eight.
+        let eight = "4Ot6fDtBuK4WVuP68Z_EatoJjeucMrH9hmIFFl9JuAA";
+        for lock in [crypto::encode([0u8; 32]), eight.to_owned()] {
+            let proof = zoe.sign("person", &["s", &lock, "Zoe"]);
+            let person = Person { id: zoe.id(), lock: lock.clone(), name: "Zoe".into(), proof };
+            let op = Op::Add { person, role: Role::Viewer, invite: String::new(), key: "k".into() };
+            assert_eq!(v.own(op), Err(Error::Malformed));
+            let (id, key) = (Identity::generate().id(), Some("k".to_owned()));
+            let op = Op::Invite { id, lock, role: Role::Viewer, approval: false, uses: 0, expires: 0, key };
+            assert_eq!(v.own(op), Err(Error::Malformed));
+        }
+    }
+
+    #[test]
+    fn an_invite_with_the_key_never_ends_without_a_new_key() {
+        let mut v = vault();
+        let (olga, ben) = (v.owner.me.id(), someone("Ben"));
         v.add(&ben, Role::Owner).unwrap();
-        let invite = v.invite(Role::Editor, false, 0, 0);
-        v.apply(&ben.me, Op::Role { id: olga, role: Role::Editor, rotation: None }).unwrap();
-        assert!(!v.roster.invites.contains_key(&invite.id()));
+        assert!(!v.roster.needs_rotation(&olga, Role::Editor));
+        let (invite, ask) = (v.invite(Role::Viewer, false, 0, 0), v.invite(Role::Viewer, true, 0, 0));
+        assert!(v.roster.needs_rotation(&olga, Role::Editor));
+        let down = |rotation| Op::Role { id: olga.clone(), role: Role::Editor, rotation };
+        assert!(v.apply(&ben.me, down(None)).is_err(), "Olga knows its code");
+        let rotation = v.rotation(Without::Rights(&olga));
+        v.apply(&ben.me, down(Some(rotation))).unwrap();
+        assert!([invite, ask].iter().all(|i| !v.roster.invites.contains_key(&i.id())) && v.roster.epoch == 2);
+        assert!(v.roster.may_have_written(&olga, 2), "an editor still writes");
     }
 }

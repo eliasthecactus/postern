@@ -28,7 +28,7 @@ const SCHEMA: &str = "
     ) WITHOUT ROWID;
 ";
 
-/// Encrypted content one shared vault may take up, in characters.
+/// Encrypted content one shared vault may take up.
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_REQUESTS: usize = 100;
 /// A page of entries ends when it gets this large.
@@ -99,16 +99,13 @@ impl State {
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir).with_context(|| format!("{} cannot be created", dir.display()))?;
+        crate::private_dir(dir).with_context(|| format!("{} cannot be created", dir.display()))?;
         let path = dir.join("postern.db");
+        // SQLite gives the files next to it the same rights.
+        crate::private(&path).with_context(|| format!("{} cannot be written", path.display()))?;
         let db = Connection::open(&path).with_context(|| format!("{} cannot be opened", path.display()))?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.execute_batch(SCHEMA)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
         Ok(Self { db: Mutex::new(db), spaces: Mutex::default() })
     }
 
@@ -121,9 +118,20 @@ impl Store {
         Ok(db.query_row("SELECT value FROM meta WHERE name = 'server-key'", [], |row| row.get(0))?)
     }
 
+    /// Writes a copy, and replaces the one before only when the new one is complete.
     pub fn backup(&self, to: &Path) -> Result<()> {
-        self.db.lock().unwrap().execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
-        Ok(())
+        let mut part = to.as_os_str().to_owned();
+        part.push(".part");
+        let part = Path::new(&part);
+        let _ = std::fs::remove_file(part);
+        crate::private(part).with_context(|| format!("{} cannot be written", part.display()))?;
+        let copied = self.db.lock().unwrap().execute("VACUUM INTO ?1", [part.to_string_lossy()]);
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(part);
+            return Err(e.into());
+        }
+        std::fs::OpenOptions::new().append(true).open(part)?.sync_all()?;
+        std::fs::rename(part, to).with_context(|| format!("{} cannot be replaced", to.display()))
     }
 
     /// One line for each shared vault: its id, members and entries.
@@ -163,7 +171,7 @@ impl Store {
             state.apply(entry).with_context(|| format!("the member list of {id} is damaged"))?;
         }
         (state.seq, state.items, state.bytes) = db.query_row(
-            "SELECT coalesce(max(seq), 0), count(*), coalesce(sum(length(item)), 0) FROM items WHERE space = ?1",
+            "SELECT coalesce(max(seq), 0), count(*), coalesce(sum(length(CAST(item AS BLOB))), 0) FROM items WHERE space = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
@@ -216,6 +224,9 @@ impl Store {
         let mut state = space.state.lock().unwrap();
         let (n, before) = (state.roster.next, (state.roster.clone(), state.ended.clone()));
         let op = state.apply(entry).map_err(judged)?;
+        // Who asked with an invite that ended waits for nothing.
+        let over = |r: &Request| !state.roster.invites.get(&r.invite).is_some_and(|i| i.is_open(crate::now()));
+        let over: Vec<String> = state.requests.iter().filter(|r| over(r)).map(|r| r.person.id.clone()).collect();
         let stored = (|| {
             let mut db = self.db.lock().unwrap();
             let change = db.transaction()?;
@@ -230,12 +241,16 @@ impl Store {
                 }
                 _ => {}
             }
+            for id in &over {
+                change.execute("DELETE FROM requests WHERE space = ?1 AND id = ?2", [&space.id, id])?;
+            }
             change.commit()
         })();
         if let Err(e) = stored {
             (state.roster, state.ended) = before;
             return Err(e.into());
         }
+        state.requests.retain(|r| !over.contains(&r.person.id));
         match &op {
             Op::Add { person, .. } => state.requests.retain(|r| r.person.id != person.id),
             Op::Close {} => (state.requests, state.items, state.bytes) = (Vec::new(), 0, 0),
@@ -264,9 +279,23 @@ impl Store {
         Ok((out, seq, false))
     }
 
+    pub fn get(&self, space: &Space, ids: &[String]) -> Result<Vec<Item>> {
+        let db = self.db.lock().unwrap();
+        let mut query = db.prepare_cached("SELECT item FROM items WHERE space = ?1 AND id = ?2")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let text: Option<String> = query.query_row([&space.id, id], |row| row.get(0)).optional()?;
+            out.extend(text.as_deref().map(serde_json::from_str::<Item>).transpose()?);
+        }
+        Ok(out)
+    }
+
     /// Stores an item whose signature and author were checked. The version must follow the stored one.
     pub fn put(&self, space: &Space, item: &Item) -> Result<u64, Denied> {
-        if !is_id(&item.id) || item.blob.len() > MAX_BLOB {
+        if !is_id(&item.id) {
+            return refused("This is not a usable id.");
+        }
+        if item.blob.len() > MAX_BLOB {
             return refused("This entry is too large. An entry can hold about 380 kB.");
         }
         let mut state = space.state.lock().unwrap();
@@ -283,8 +312,8 @@ impl Store {
             return Err(Denied::Outdated("Someone else changed this entry."));
         }
         let text = serde_json::to_string(item)?;
-        let (items, bytes) =
-            (state.items + usize::from(old.is_none()), state.bytes + text.len() - old.map_or(0, |o| o.len()));
+        let items = state.items + usize::from(old.is_none());
+        let bytes = (state.bytes + text.len()).saturating_sub(old.map_or(0, |o| o.len()));
         if items > MAX_ITEMS || bytes > MAX_BYTES {
             return refused("This shared vault is full.");
         }

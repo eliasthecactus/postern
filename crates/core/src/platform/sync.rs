@@ -146,7 +146,8 @@ pub(crate) fn tidy(doc: &mut Document) {
     let platforms: HashSet<&str> = doc.nodes.iter().filter(|n| n.platform.is_some()).map(|n| n.id.as_str()).collect();
     let orphan = |n: &Node| n.remote.as_ref().is_some_and(|r| !platforms.contains(r.platform_id.as_str()));
     let orphans: HashMap<&str, &Node> = doc.nodes.iter().filter(|n| orphan(n)).map(|n| (n.id.as_str(), n)).collect();
-    let others: HashSet<&str> = doc.nodes.iter().map(|n| n.id.as_str()).filter(|id| !orphans.contains_key(id)).collect();
+    let others: HashSet<&str> =
+        doc.nodes.iter().map(|n| n.id.as_str()).filter(|id| !orphans.contains_key(id)).collect();
     let mut kept = HashSet::new();
     for node in orphans.values().filter(|n| n.kind == NodeKind::Folder) {
         // It was moved if the way up ends at the top or in a folder of ours, and not where the platform was.
@@ -322,7 +323,12 @@ mod tests {
             within("goes", machine("2", "db", "")),
         ];
         apply(&mut doc, &all);
-        let note = Node { id: "n".into(), name: "note".into(), parent: Some(named(&doc, "goes").id.clone()), ..Node::default() };
+        let note = Node {
+            id: "n".into(),
+            name: "note".into(),
+            parent: Some(named(&doc, "goes").id.clone()),
+            ..Node::default()
+        };
         doc.nodes.push(note);
         doc.nodes.iter_mut().find(|n| n.name == "stays").unwrap().parent = None;
         tidy(&mut doc);

@@ -23,9 +23,8 @@ impl Core {
         folder: &str,
         session: Option<&str>,
     ) -> Result<()> {
-        let line = |args: &[String]| {
-            std::iter::once(program.to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>()
-        };
+        let line =
+            |args: &[String]| std::iter::once(program.to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>();
         let command = line(args);
         // The folder counts too: "make" means something else in another place.
         let digest = Sha256::digest(match filled {
@@ -108,8 +107,7 @@ fn is_name(text: &str) -> bool {
 /// The command as it would be typed, so that it is clear where one argument ends and the next begins.
 fn shown(command: &[String], folder: &str) -> String {
     let plain = |s: &str| !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"');
-    let words: Vec<String> =
-        command.iter().map(|s| if plain(s) { s.clone() } else { format!("{s:?}") }).collect();
+    let words: Vec<String> = command.iter().map(|s| if plain(s) { s.clone() } else { format!("{s:?}") }).collect();
     let place = if folder.is_empty() { String::new() } else { format!("\nin {folder}") };
     words.join(" ") + &place
 }
@@ -190,7 +188,9 @@ mod tests {
         for good in ["", "web01.lan", "fe80::1", "[::1]", "Web server 2", "anna@corp", "Zürich, Büro"] {
             assert!(is_name(good), "{good}");
         }
-        for bad in ["x; touch y", "$(id)", "`id`", "a|b", "a&b", "a>b", "x -o y", "a\nb", "%PATH%", "a'b", "a\"b", "a\\b"] {
+        for bad in
+            ["x; touch y", "$(id)", "`id`", "a|b", "a&b", "a>b", "x -o y", "a\nb", "%PATH%", "a'b", "a\"b", "a\\b"]
+        {
             assert!(!is_name(bad), "{bad}");
         }
     }

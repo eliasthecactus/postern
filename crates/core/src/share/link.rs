@@ -73,7 +73,10 @@ pub fn address(text: &str) -> Result<Url> {
     if url.scheme() != "https" && !(url.scheme() == "http" && local) {
         return Err(Error::invalid("The address of the server has to begin with https."));
     }
-    if !text.contains("://") && url.port().is_none() {
+    // The parser leaves out a port that is the usual one for the scheme, even if someone typed it.
+    let place = text.split(['/', '?', '#']).next().unwrap_or_default().rsplit('@').next().unwrap_or_default();
+    let typed = place.rsplit_once(':').is_some_and(|(host, _)| host.ends_with(']') || !host.contains(':'));
+    if !text.contains("://") && !typed {
         url.set_port(Some(PORT)).map_err(|()| bad())?;
     }
     let _ = (url.set_username(""), url.set_password(None));
@@ -243,5 +246,8 @@ mod tests {
         assert_eq!(read("http://127.0.0.1:7443").unwrap(), "http://127.0.0.1:7443/");
         assert!(read("http://example.com").is_err() && read("ftp://example.com").is_err() && read("").is_err());
         assert_eq!(place(&address("[::1]").unwrap()).1, 7443);
+        assert_eq!(place(&address("[::1]:443").unwrap()).1, 443);
+        assert_eq!(read("vault.example.com:443/x").unwrap(), "https://vault.example.com/x");
+        assert_eq!(read("vault.example.com/x").unwrap(), "https://vault.example.com:7443/x");
     }
 }

@@ -19,6 +19,9 @@ pub const PROTOCOL: u32 = 1;
 pub const MAX_BLOB: usize = 512 * 1024;
 pub const MAX_ITEMS: usize = 20_000;
 pub const PAGE: usize = 200;
+pub const FEW: usize = 8;
+/// The longest text that still fits into [`MAX_BLOB`], in bytes.
+pub const MAX_TEXT: usize = MAX_BLOB / 4 * 3 - 64;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -45,6 +48,7 @@ pub struct Item {
     pub version: u64,
     pub epoch: u32,
     pub by: String,
+    /// Always later than the version before, whatever the clock says.
     pub at: i64,
     pub blob: String,
     pub sig: String,
@@ -147,6 +151,10 @@ pub enum Ask {
     /// Everything that was stored after the given position.
     Items {
         after: u64,
+    },
+    /// These entries again, at most [`FEW`] at once.
+    Get {
+        ids: Vec<String>,
     },
     /// Stores a change to version `item.version - 1`.
     Put {

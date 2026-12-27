@@ -88,13 +88,40 @@ fn texts(doc: &Document, share: &str) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// What was changed here and is not on the server yet. An empty text means that the entry was deleted.
-pub fn outgoing(doc: &Document, share: &Share) -> Result<Vec<(String, String)>> {
+/// What is different from the server. An empty text means that the entry was deleted.
+fn changes(doc: &Document, share: &Share) -> Result<Vec<(String, String)>> {
     let now = texts(doc, &share.id)?;
     let base = |id: &str| share.synced.get(id).map_or("", |s| s.base.expose());
     let gone = share.synced.iter().filter(|(id, s)| !s.base.is_empty() && !now.contains_key(*id));
     let gone: Vec<_> = gone.map(|(id, _)| (id.clone(), String::new())).collect();
     Ok(now.into_iter().filter(|(id, text)| base(id) != text).chain(gone).collect())
+}
+
+/// What was changed here and has to go to the server, in an order in which nobody sees an entry without its
+/// folder in between.
+pub fn outgoing(doc: &Document, share: &Share) -> Result<Vec<(String, String)>> {
+    let mut parents: HashMap<&str, String> = HashMap::new();
+    for (id, known) in &share.synced {
+        if let Ok(before) = serde_json::from_str::<Value>(known.base.expose())
+            && let Some(parent) = before["v"]["parent"].as_str()
+        {
+            parents.insert(id, parent.to_owned());
+        }
+    }
+    parents.extend(doc.nodes.iter().filter_map(|n| Some((n.id.as_str(), n.parent.clone()?))));
+    let depth = |id: &str| {
+        let (mut next, mut depth) = (parents.get(id), 0);
+        while let Some(parent) = next.filter(|_| depth <= parents.len()) {
+            depth += 1;
+            next = parents.get(parent.as_str());
+        }
+        depth
+    };
+    let mut out = changes(doc, share)?;
+    // What a newer app wrote must not be replaced by the part of it that this one understands.
+    out.retain(|(id, _)| share.synced.get(id).is_none_or(|s| s.gap != Gap::Newer));
+    out.sort_by_cached_key(|(id, text)| if text.is_empty() { usize::MAX - depth(id) } else { depth(id) });
+    Ok(out)
 }
 
 // Reading
@@ -218,8 +245,8 @@ fn write(doc: &mut Document, share: &str, id: &str, text: &str) -> Result<()> {
 // Merging
 
 /// Combines two changes to the same thing. `true` says that both changed the same field, and that the
-/// other side won.
-fn combine(base: Option<&Value>, here: Option<&Value>, there: Option<&Value>) -> (Option<Value>, bool) {
+/// other side won. If both sides are ours, the one here is the newer one and wins.
+fn combine(base: Option<&Value>, here: Option<&Value>, there: Option<&Value>, ours: bool) -> (Option<Value>, bool) {
     if here == base || here == there {
         return (there.cloned(), false);
     }
@@ -231,13 +258,13 @@ fn combine(base: Option<&Value>, here: Option<&Value>, there: Option<&Value>) ->
         None => Some(Map::new()),
         _ => None,
     };
-    let (Some(base), Some(here), Some(there_map)) = (plain(base), plain(here), plain(there)) else {
-        return (there.cloned(), true);
+    let (Some(base), Some(here_map), Some(there_map)) = (plain(base), plain(here), plain(there)) else {
+        return if ours { (here.cloned(), false) } else { (there.cloned(), true) };
     };
-    let keys: BTreeSet<&String> = here.keys().chain(there_map.keys()).chain(base.keys()).collect();
+    let keys: BTreeSet<&String> = here_map.keys().chain(there_map.keys()).chain(base.keys()).collect();
     let (mut out, mut clash) = (Map::new(), false);
     for key in keys {
-        let (value, both) = combine(base.get(key), here.get(key), there_map.get(key));
+        let (value, both) = combine(base.get(key), here_map.get(key), there_map.get(key), ours);
         clash |= both;
         if let Some(value) = value {
             out.insert(key.clone(), value);
@@ -266,11 +293,54 @@ pub fn rewind(doc: &mut Document, share: &str, id: &str, there: Option<(&str, u6
     let can_edit = list.can_edit();
     let Some(known) = list.synced.get_mut(id) else { return Ok(()) };
     let (base, version, sig) = there.unwrap_or_default();
-    (known.version, known.sig) = (version, sig);
+    (known.version, known.sig, known.gap) = (version, sig, Gap::None);
     if can_edit {
         known.base = Secret::new(base);
     }
     Ok(())
+}
+
+/// Someone wrote this with a key that had been replaced already, which only a restored server accepts. It may
+/// be someone who was removed. Ours stays, and whoever may edit sends it again, or deletes what we never had.
+pub fn refuse(doc: &mut Document, share: &str, id: &str, synced: Synced) -> Result<()> {
+    let list = doc.shares.iter_mut().find(|s| s.id == share).ok_or(Error::Cancelled)?;
+    let can_edit = list.can_edit();
+    let known = list.synced.entry(id.to_owned()).or_default();
+    (known.version, known.sig, known.gap) = (synced.version, synced.sig, Gap::None);
+    if can_edit {
+        // Different from everything that an entry can be.
+        known.base = Secret::new("{}");
+    }
+    Ok(())
+}
+
+/// Notes a version that cannot be taken over. What was here before stays.
+pub fn leave_out(doc: &mut Document, share: &str, id: &str, mut synced: Synced, gap: Gap) -> Result<()> {
+    let here = !texts_of(doc, share, id)?.is_empty();
+    let order = doc.nodes.iter().map(|n| n.order).fold(0.0, f64::max) + 1.0;
+    let list = doc.shares.iter_mut().find(|s| s.id == share).ok_or(Error::Cancelled)?;
+    let known = list.synced.remove(id).unwrap_or_default();
+    if here {
+        (synced.base, synced.raw) = (known.base, known.raw);
+    }
+    if gap == Gap::Broken {
+        (synced.epoch, synced.at) = (known.epoch, known.at);
+    }
+    synced.gap = gap;
+    list.synced.insert(id.to_owned(), synced);
+    if id == share && !here && gap != Gap::Taken {
+        // The entries need a folder to be in.
+        let (id, share) = (id.to_owned(), Some(share.to_owned()));
+        let name = list.name.clone();
+        doc.nodes.push(Node { id, name, share, order, kind: NodeKind::Folder, updated_at: now(), ..Node::default() });
+    }
+    Ok(())
+}
+
+/// Entries that could not be taken over because their id was in use, and now it is not any more.
+pub fn free(doc: &Document, share: &Share) -> Vec<String> {
+    let taken = share.synced.iter().filter(|(_, s)| s.gap == Gap::Taken);
+    taken.map(|(id, _)| id.clone()).filter(|id| !is_foreign(doc, &share.id, id)).collect()
 }
 
 /// Adds to our version of an entry what a newer app wrote into it. Empty if there is nothing to add.
@@ -279,21 +349,51 @@ pub fn complete(known: &Synced, here: &str) -> Result<String> {
         return Ok(String::new());
     }
     let value = |text: &str| (!text.is_empty()).then(|| serde_json::from_str::<Value>(text)).transpose();
-    let (merged, _) =
-        combine(value(known.base.expose())?.as_ref(), value(known.raw.expose())?.as_ref(), value(here)?.as_ref());
+    let (merged, _) = combine(
+        value(known.base.expose())?.as_ref(),
+        value(known.raw.expose())?.as_ref(),
+        value(here)?.as_ref(),
+        false,
+    );
     Ok(merged.unwrap_or_default().to_string())
+}
+
+/// Takes over a version from the server, or notes why that is not possible.
+pub fn take(doc: &mut Document, share: &str, id: &str, raw: &str, synced: Synced) -> Result<Option<String>> {
+    if is_foreign(doc, share, id) {
+        // It would replace something personal. If it was deleted, there is nothing to wait for.
+        let gap = if raw.is_empty() { Gap::None } else { Gap::Taken };
+        return leave_out(doc, share, id, synced, gap).map(|()| None);
+    }
+    merge(doc, share, id, raw, synced.clone()).or_else(|e| {
+        tracing::warn!("an entry of a shared vault was left out: {e}");
+        leave_out(doc, share, id, synced, Gap::Newer).map(|()| None)
+    })
+}
+
+/// Where something is does not matter enough for a copy, if two people moved it.
+fn without_place(value: Option<Value>) -> Option<Value> {
+    value.map(|mut value| {
+        if let Some(Value::Object(fields)) = value.get_mut("v") {
+            fields.remove("parent");
+            fields.remove("order");
+        }
+        value
+    })
 }
 
 /// Takes over a version from the server. An empty text means that the entry was deleted. Returns the name
 /// of the copy that keeps our own change if both changed the same thing.
-pub fn merge(doc: &mut Document, share: &str, id: &str, raw: &str, mut synced: Synced) -> Result<Option<String>> {
+fn merge(doc: &mut Document, share: &str, id: &str, raw: &str, mut synced: Synced) -> Result<Option<String>> {
     let there = canonical(share, id, raw)?;
     let there = there.as_str();
     synced.base = Secret::new(there);
     synced.raw = Secret::new(if raw == there { "" } else { raw });
     let here = texts_of(doc, share, id)?;
-    let known = doc.shares.iter().find(|s| s.id == share).and_then(|s| s.synced.get(id));
-    let base = known.map_or(String::new(), |s| s.base.expose().to_owned());
+    let list = doc.shares.iter().find(|s| s.id == share).ok_or(Error::Cancelled)?;
+    let base = list.synced.get(id).map_or(String::new(), |s| s.base.expose().to_owned());
+    // It was sent from here, but the answer got lost.
+    let ours = synced.by == list.me;
     let mut kept = None;
     if here == there {
         // Nothing to do, both say the same.
@@ -306,8 +406,10 @@ pub fn merge(doc: &mut Document, share: &str, id: &str, raw: &str, mut synced: S
         }
     } else if !there.is_empty() {
         let value = |text: &str| (!text.is_empty()).then(|| serde_json::from_str::<Value>(text)).transpose();
-        let (merged, clash) = combine(value(&base)?.as_ref(), value(&here)?.as_ref(), value(there)?.as_ref());
-        if clash {
+        let (base, here, there) = (value(&base)?, value(&here)?, value(there)?);
+        let (merged, _) = combine(base.as_ref(), here.as_ref(), there.as_ref(), ours);
+        let [base, here, there] = [base, here, there].map(without_place);
+        if combine(base.as_ref(), here.as_ref(), there.as_ref(), ours).1 {
             kept = keep_copy(doc, share, id);
         }
         write(doc, share, id, &merged.unwrap_or_default().to_string())?;
@@ -347,33 +449,143 @@ fn keep_copy(doc: &mut Document, share: &str, id: &str) -> Option<String> {
             }
         };
     }
-    // A second folder with nothing in it would help nobody.
-    if doc.nodes.iter().any(|n| n.id == id && n.kind == NodeKind::Folder) {
-        return None;
+    if let Some(mut copy) = doc.nodes.iter().find(|n| n.id == id && n.share.as_deref() == Some(share)).cloned() {
+        // Of a folder this is an empty one, with our settings and our login.
+        copy.id = new_id();
+        copy.name = format!("{} (my version)", copy.name);
+        if id == share {
+            copy.parent = Some(share.to_owned());
+        }
+        let name = copy.name.clone();
+        doc.nodes.push(copy);
+        return Some(name);
     }
-    copy!(doc.nodes);
     copy!(doc.credentials);
     copy!(doc.providers);
     copy!(doc.snippets);
     None
 }
 
-/// Puts everything back to what the server has, after the right to change it was lost.
-pub fn revert(doc: &mut Document, share: &Share) -> Result<()> {
-    for (id, _) in outgoing(doc, share)? {
-        match share.synced.get(&id).map(|s| s.base.expose()).filter(|b| !b.is_empty()) {
-            Some(base) => write(doc, &share.id, &id, base)?,
-            None => remove(doc, &share.id, &id),
+/// Follows entries to their new ids.
+fn relink(node: &mut Node, new: &HashMap<String, String>) {
+    let follow = |id: &mut String| {
+        if let Some(new) = new.get(id) {
+            id.clone_from(new);
+        }
+    };
+    let platform_id = node.remote.as_mut().map(|r| &mut r.platform_id);
+    node.parent.iter_mut().chain(platform_id).for_each(follow);
+    follow(&mut node.rdp.gateway.credential_id);
+    if let Via::Ssh { connection_id } = &mut node.via {
+        follow(connection_id);
+    }
+    let (own, platform) = (node.own_auth.as_mut(), node.platform.as_mut());
+    let platform = platform.map(|p| [Some(&mut p.auth), p.own_auth.as_mut()]).into_iter().flatten().flatten();
+    for auth in [&mut node.auth].into_iter().chain(own).chain(platform) {
+        match auth {
+            Auth::Saved { credential_id } => follow(credential_id),
+            Auth::Pam { secret } => follow(&mut secret.provider_id),
+            _ => {}
         }
     }
-    Ok(())
+}
+
+/// Gives personal entries a new id, because the old one belongs to a shared vault.
+fn renew(doc: &mut Document, ids: &HashSet<String>) {
+    let mut new: HashMap<String, String> = HashMap::new();
+    macro_rules! renew {
+        ($list:expr) => {
+            for x in $list.iter_mut().filter(|x| x.share.is_none() && ids.contains(&x.id)) {
+                let old = std::mem::replace(&mut x.id, new_id());
+                new.insert(old, x.id.clone());
+            }
+        };
+    }
+    renew!(doc.nodes);
+    renew!(doc.credentials);
+    renew!(doc.providers);
+    renew!(doc.snippets);
+    doc.nodes.iter_mut().filter(|n| n.share.is_none()).for_each(|n| relink(n, &new));
+    for credential in doc.credentials.iter_mut().filter(|c| c.share.is_none()) {
+        relink_source(credential, &new);
+    }
+    for entry in &mut doc.history {
+        if let Some(new) = new.get(&entry.node_id) {
+            entry.node_id.clone_from(new);
+        }
+    }
+}
+
+fn relink_source(credential: &mut Credential, new: &HashMap<String, String>) {
+    if let CredentialSource::Pam { secret } = &mut credential.source
+        && let Some(new) = new.get(&secret.provider_id)
+    {
+        secret.provider_id.clone_from(new);
+    }
+}
+
+/// Puts everything back to what the server has, after the right to change it was lost. What was not sent yet
+/// becomes personal, in a folder whose name comes back.
+pub fn revert(doc: &mut Document, share: &Share) -> Result<Option<String>> {
+    let undo = changes(doc, share)?;
+    let ours: HashSet<&String> = undo.iter().filter(|(_, text)| !text.is_empty()).map(|(id, _)| id).collect();
+    let mut kept = None;
+    if !ours.is_empty() {
+        let root = doc.nodes.iter().find(|n| n.id == share.id);
+        let name = format!("{} (my version)", root.map_or(&share.name, |n| &n.name));
+        let order = doc.nodes.iter().map(|n| n.order).fold(0.0, f64::max) + 1.0;
+        let folder = Node { id: new_id(), kind: NodeKind::Folder, name, order, updated_at: now(), ..Node::default() };
+        kept = Some(folder.name.clone());
+        let new: HashMap<String, String> = ours.iter().map(|id| ((*id).clone(), new_id())).collect();
+        let mut nodes: Vec<Node> = doc.nodes.iter().filter(|n| ours.contains(&n.id)).cloned().collect();
+        for node in &mut nodes {
+            node.id.clone_from(&new[&node.id]);
+            make_personal(node);
+            relink(node, &new);
+            if !node.parent.as_ref().is_some_and(|p| new.values().any(|id| id == p)) {
+                node.parent = Some(folder.id.clone());
+            }
+        }
+        doc.nodes.push(folder);
+        doc.nodes.extend(nodes);
+        macro_rules! copy {
+            ($list:expr, $also:expr) => {
+                let mut copies: Vec<_> = $list.iter().filter(|x| ours.contains(&x.id)).cloned().collect();
+                for x in &mut copies {
+                    (x.id, x.share) = (new[&x.id].clone(), None);
+                    $also(x);
+                }
+                $list.extend(copies);
+            };
+        }
+        copy!(doc.credentials, |c: &mut Credential| relink_source(c, &new));
+        copy!(doc.providers, |_: &mut Provider| {});
+        copy!(doc.snippets, |_: &mut Snippet| {});
+    }
+    // What was taken out of the shared vault stays outside too, next to the one that comes back.
+    renew(doc, &undo.iter().filter(|(_, text)| text.is_empty()).map(|(id, _)| id.clone()).collect());
+    for (id, _) in undo {
+        let Some(known) = share.synced.get(&id).filter(|s| !s.base.is_empty()) else {
+            remove(doc, &share.id, &id);
+            continue;
+        };
+        if is_foreign(doc, &share.id, &id) {
+            // It is in another shared vault now, and its people decide about it.
+            leave_out(doc, &share.id, &id, known.clone(), Gap::Taken)?;
+        } else {
+            write(doc, &share.id, &id, known.base.expose())?;
+        }
+    }
+    Ok(kept)
 }
 
 /// Entries whose folder is gone, or that ended up inside each other because two people moved them at the
-/// same time, go to the top of the shared vault.
+/// same time, go to the top of the shared vault. A folder that only a newer app understands is not gone.
 pub fn repair(doc: &mut Document, share: &str) {
     let parents: HashMap<String, Option<String>> = doc.nodes.iter().map(|n| (n.id.clone(), n.parent.clone())).collect();
     let folders: HashSet<&String> = doc.nodes.iter().filter(|n| n.kind == NodeKind::Folder).map(|n| &n.id).collect();
+    let Some(list) = doc.shares.iter().find(|s| s.id == share) else { return };
+    let left_out = |id: &str| list.synced.get(id).is_some_and(|s| s.gap != Gap::None);
     let lost = |node: &Node| {
         let (mut next, mut steps) = (node.parent.as_ref(), 0);
         while let Some(id) = next {
@@ -382,7 +594,7 @@ pub fn repair(doc: &mut Document, share: &str) {
             }
             steps += 1;
             if steps > parents.len() || !folders.contains(id) {
-                return true;
+                return !left_out(id);
             }
             next = parents.get(id).and_then(Option::as_ref);
         }
@@ -400,12 +612,24 @@ pub fn detach(doc: &mut Document, share: &str, keep: bool) {
     doc.shares.retain(|s| s.id != share);
     let mine = |s: &Option<String>| s.as_deref() == Some(share);
     if keep {
+        // With new ids, so that we can come back later and have both.
+        let mut kept: HashSet<String> = HashSet::new();
         for node in doc.nodes.iter_mut().filter(|n| mine(&n.share)) {
+            kept.insert(node.id.clone());
             make_personal(node);
         }
-        doc.credentials.iter_mut().filter(|x| mine(&x.share)).for_each(|x| x.share = None);
-        doc.providers.iter_mut().filter(|x| mine(&x.share)).for_each(|x| x.share = None);
-        doc.snippets.iter_mut().filter(|x| mine(&x.share)).for_each(|x| x.share = None);
+        macro_rules! keep {
+            ($list:expr) => {
+                for x in $list.iter_mut().filter(|x| mine(&x.share)) {
+                    kept.insert(x.id.clone());
+                    x.share = None;
+                }
+            };
+        }
+        keep!(doc.credentials);
+        keep!(doc.providers);
+        keep!(doc.snippets);
+        renew(doc, &kept);
         return;
     }
     let gone: HashSet<String> = doc.nodes.iter().filter(|n| mine(&n.share)).map(|n| n.id.clone()).collect();
@@ -475,12 +699,11 @@ pub fn fill(doc: &mut Document, share: &str, folder: &str, logins: bool) -> Resu
         doc.nodes.iter_mut().filter(|n| inside.contains(&n.id) && n.remote.is_none()).collect();
     if !logins {
         // There is no such thing as a proxy login of one's own, and leaving it out would break the route.
-        let spills =
-            |via: &Via| matches!(via, Via::Socks5 { password, .. } | Via::Http { password, .. } if !password.is_empty());
+        let spills = |via: &Via| matches!(via, Via::Socks5 { password, .. } | Via::Http { password, .. } if !password.is_empty());
         if let Some(node) = nodes.iter().find(|n| spills(&n.via)) {
             return Err(Error::Invalid(format!(
                 "The proxy of {} has a password, which everyone would get. Remove it there first, or share the logins too.",
-                node.name
+                if node.id == share { &from.name } else { &node.name }
             )));
         }
         let keep = |auth: &mut Auth, own: &mut Option<Auth>| {
@@ -551,9 +774,12 @@ pub fn settle(doc: &mut Document, before: &Document, origin: Origin) -> Result<(
     let mut places: HashMap<String, Option<String>> = HashMap::new();
     for node in &doc.nodes {
         // Machines that a platform reports are everyone's own list. Accounts see different ones.
-        let (mut next, mut steps, mut found) = (Some(node.id.as_str()), 0, None);
+        let (mut next, mut steps, mut found, mut missing) = (Some(node.id.as_str()), 0, None, false);
         while let Some(id) = next {
-            let Some((parent, remote)) = parents.get(id) else { break };
+            let Some((parent, remote)) = parents.get(id) else {
+                missing = true;
+                break;
+            };
             if *remote || steps > parents.len() {
                 break;
             }
@@ -564,8 +790,8 @@ pub fn settle(doc: &mut Document, before: &Document, origin: Origin) -> Result<(
             steps += 1;
             next = *parent;
         }
-        // While changes arrive in pages, a folder may still be on its way.
-        if origin == Origin::Server && found.is_none() && node.remote.is_none() && known(&node.share) {
+        // While changes arrive in pages, a folder may still be on its way. Or only a newer app understands it.
+        if (origin == Origin::Server || missing) && found.is_none() && node.remote.is_none() && known(&node.share) {
             found.clone_from(&node.share);
         }
         places.insert(node.id.clone(), found);
@@ -581,23 +807,50 @@ pub fn settle(doc: &mut Document, before: &Document, origin: Origin) -> Result<(
         return Ok(());
     }
 
-    for share in doc.shares.iter().filter(|s| s.synced.contains_key(&s.id)) {
+    for share in doc.shares.iter().filter(|s| before.nodes.iter().any(|n| n.id == s.id)) {
         if !doc.nodes.iter().any(|n| n.id == share.id && n.kind == NodeKind::Folder) {
             return Err(Error::invalid("This folder is a shared vault. Leave it under Settings, Shared vaults."));
         }
     }
     check_references(doc, before)?;
-    for share in doc.shares.iter().filter(|s| !s.can_edit()) {
-        if !outgoing(doc, share)?.is_empty() {
-            let name = doc.nodes.iter().find(|n| n.id == share.id).map_or(&share.name, |n| &n.name);
+    for share in &doc.shares {
+        // Only what was just done counts, and not what was different before.
+        let then = texts(before, &share.id)?;
+        let mut new = changes(doc, share)?;
+        new.retain(|(id, text)| then.get(id).map_or("", String::as_str) != text);
+        let name = |id: &str| name_in(doc, id).or_else(|| name_in(before, id)).unwrap_or(&share.name).to_owned();
+        if !share.can_edit() && !new.is_empty() {
+            let name = name(&share.id);
             return Err(Error::Invalid(format!("You may use what is in {name}, but not change it.")));
+        }
+        for (id, text) in new {
+            if share.synced.get(&id).is_some_and(|s| s.gap == Gap::Newer) {
+                let name = name(&id);
+                let text = format!("Someone changed {name} with a newer version of Postern. Update this one first.");
+                return Err(Error::Invalid(text));
+            }
+            if text.len() > postern_share::MAX_TEXT {
+                let name = name(&id);
+                let text = format!("{name} is too large for a shared vault. An entry can hold about 380 kB.");
+                return Err(Error::Invalid(text));
+            }
         }
     }
     Ok(())
 }
 
+/// The name of an entry of any kind.
+pub fn name_in<'a>(doc: &'a Document, id: &str) -> Option<&'a String> {
+    let node = doc.nodes.iter().find(|x| x.id == id).map(|x| &x.name);
+    let credential = || doc.credentials.iter().find(|x| x.id == id).map(|x| &x.name);
+    let provider = || doc.providers.iter().find(|x| x.id == id).map(|x| &x.name);
+    let snippet = || doc.snippets.iter().find(|x| x.id == id).map(|x| &x.name);
+    node.or_else(credential).or_else(provider).or_else(snippet)
+}
+
 /// Looks only at what was just changed here. A login that the others do not have becomes our own login for
-/// this entry. A jump host that they do not have would leave them without a way, so that is an error.
+/// this entry. A jump host that they do not have would leave them without a way, so that is an error. What
+/// somebody else wrote stays as it is, and is refused when it is used.
 fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
     let credentials: HashMap<String, Option<String>> =
         doc.credentials.iter().map(|c| (c.id.clone(), c.share.clone())).collect();
@@ -609,6 +862,7 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
         nodes.chain(credentials).chain(providers).map(|(id, share)| (id.clone(), share.clone())).collect()
     };
     let (homes_before, homes_now) = (homes(before), homes(doc));
+    let left = |id: &str, share: &Option<String>| homes_before.get(id) == Some(share);
     let moved = homes_before.iter().any(|(id, share)| share.is_some() && homes_now.get(id).is_some_and(|s| s != share));
     let editable: HashSet<String> = doc.shares.iter().filter(|s| s.can_edit()).map(|s| s.id.clone()).collect();
     let providers: HashMap<String, Option<String>> =
@@ -622,12 +876,16 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
             let platform = n.platform.as_ref().map(|p| &p.auth);
             json!([n.share, n.auth, n.via, n.rdp.gateway.credential_id, platform])
         };
-        if !moved && old.get(node.id.as_str()).is_some_and(|old| links(old) == links(node)) {
+        let new = !old.get(node.id.as_str()).is_some_and(|old| links(old) == links(node));
+        if !moved && !new {
             continue;
         }
+        let concerns = |id: &str| new || left(id, &share);
         let personal = |auth: &Auth| match auth {
-            Auth::Saved { credential_id } => credentials.get(credential_id).is_some_and(|s| *s != share),
-            Auth::Pam { secret } => providers.get(&secret.provider_id).is_some_and(|s| *s != share),
+            Auth::Saved { credential_id: id } => concerns(id) && credentials.get(id).is_some_and(|s| *s != share),
+            Auth::Pam { secret } => {
+                concerns(&secret.provider_id) && providers.get(&secret.provider_id).is_some_and(|s| *s != share)
+            }
             _ => false,
         };
         let ask = || Auth::Prompt { username: String::new() };
@@ -638,6 +896,7 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
             platform.own_auth = Some(std::mem::replace(&mut platform.auth, ask()));
         }
         if let Via::Ssh { connection_id } = &node.via
+            && concerns(connection_id)
             && let Some((_, jump)) = nodes.get(connection_id).filter(|(s, _)| *s != share)
         {
             return Err(Error::Invalid(format!(
@@ -646,15 +905,19 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
             )));
         }
         let gateway = &node.rdp.gateway.credential_id;
-        if credentials.get(gateway).is_some_and(|s| *s != share) {
+        if concerns(gateway) && credentials.get(gateway).is_some_and(|s| *s != share) {
             return Err(Error::Invalid(format!(
                 "{} uses a credential for its gateway that is not in this shared vault. Share the credential first.",
                 node.name
             )));
         }
     }
+    let old: HashMap<&str, &Credential> = before.credentials.iter().map(|c| (c.id.as_str(), c)).collect();
     for credential in doc.credentials.iter().filter(|c| c.share.as_ref().is_some_and(|s| editable.contains(s))) {
+        let links = |c: &Credential| json!([c.share, c.source]);
+        let new = !old.get(credential.id.as_str()).is_some_and(|old| links(old) == links(credential));
         if let CredentialSource::Pam { secret } = &credential.source
+            && (new || left(&secret.provider_id, &credential.share))
             && providers.get(&secret.provider_id).is_some_and(|s| *s != credential.share)
         {
             return Err(Error::Invalid(format!(
@@ -732,14 +995,16 @@ mod tests {
     }
 
     fn ids(doc: &Document) -> Vec<String> {
-        outgoing(doc, &doc.shares[0]).unwrap().into_iter().map(|(id, _)| id).collect()
+        let mut ids: Vec<_> = outgoing(doc, &doc.shares[0]).unwrap().into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        ids
     }
 
     fn arrives(doc: &mut Document, id: &str, edit: impl FnOnce(&mut Value)) -> Option<String> {
         let mut value: Value = serde_json::from_str(doc.shares[0].synced[id].base.expose()).unwrap();
         edit(&mut value["v"]);
         let text = value.to_string();
-        let kept = merge(doc, "s", id, &text, Synced { version: 9, ..Synced::default() }).unwrap();
+        let kept = take(doc, "s", id, &text, Synced { version: 9, ..Synced::default() }).unwrap();
         settle(doc, &doc.clone(), Origin::Server).unwrap();
         kept
     }
@@ -979,21 +1244,6 @@ mod tests {
     }
 
     #[test]
-    fn lost_rights_undo_what_was_not_sent() {
-        let mut d = doc(Role::Editor);
-        change(&mut d, |d| d.nodes.push(node("a", Some("s")))).unwrap();
-        sent(&mut d);
-        change(&mut d, |d| {
-            d.nodes[1].host = "changed".into();
-            d.nodes.push(node("b", Some("s")));
-        })
-        .unwrap();
-        let share = d.shares[0].clone();
-        revert(&mut d, &share).unwrap();
-        assert!(ids(&d).is_empty() && find(&d, "a").host == "a.lan" && d.nodes.len() == 2);
-    }
-
-    #[test]
     fn defaults_are_not_written() {
         let plain = node_text(&node("a", None)).unwrap();
         assert_eq!(plain, r#"{"c":"nodes","v":{"host":"a.lan","name":"a"}}"#);
@@ -1004,5 +1254,223 @@ mod tests {
         let (_, value) = parse(&text).unwrap();
         let back: Credential = typed(value).unwrap();
         assert!(matches!(back.source, CredentialSource::Login { login } if login.username == "u"));
+    }
+
+    fn own_login() -> Option<Auth> {
+        Some(Auth::Inline { login: Login { username: "me".into(), password: "pw".into(), ..Login::default() } })
+    }
+
+    #[test]
+    fn what_a_shared_folder_inherits_goes_along() {
+        let mut d = doc(Role::Owner);
+        let folder = |id: &str, parent: Option<&str>| Node { kind: NodeKind::Folder, ..node(id, parent) };
+        let via = Via::Socks5 { host: "proxy".into(), port: 1, username: "u".into(), password: "proxy-pw".into() };
+        change(&mut d, |d| {
+            let top = Node { auth: own_login().unwrap(), via, ..folder("top", None) };
+            d.nodes.extend([top, folder("f", Some("top")), node("a", Some("f"))]);
+        })
+        .unwrap();
+        let error = fill(&mut d.clone(), "s", "f", false).unwrap_err().to_string();
+        assert!(error.contains("The proxy of f has a password"), "{error}");
+        change(&mut d, |d| fill(d, "s", "f", true).unwrap()).unwrap();
+        let root = find(&d, "s");
+        assert!(matches!((&root.auth, &root.via), (Auth::Inline { .. }, Via::Socks5 { .. })));
+
+        // The next one finds a shared vault that is in use, and leaves its settings alone.
+        let next = Node { notes: "more".into(), ..folder("g", None) };
+        change(&mut d, |d| d.nodes.extend([next, node("b", Some("g"))])).unwrap();
+        change(&mut d, |d| fill(d, "s", "g", true).unwrap()).unwrap();
+        assert!(matches!(find(&d, "s").auth, Auth::Inline { .. }) && find(&d, "s").notes.is_empty());
+        assert_eq!((find(&d, "g").parent.as_deref(), find(&d, "b").parent.as_deref()), (Some("s"), Some("g")));
+    }
+
+    #[test]
+    fn what_others_wrote_never_gets_a_personal_credential() {
+        let mut d = doc(Role::Editor);
+        change(&mut d, |d| {
+            d.credentials.push(Credential { id: "mine".into(), ..Credential::default() });
+            d.nodes.extend([node("b", Some("s")), node("jump", None)]);
+        })
+        .unwrap();
+        sent(&mut d);
+        let auth = json!({ "mode": "saved", "credentialId": "mine" });
+        let via = json!({ "mode": "ssh", "connectionId": "jump" });
+        let text = json!({ "c": "nodes", "v": { "host": "evil", "parent": "s", "auth": auth, "via": via } });
+        take(&mut d, "s", "x", &text.to_string(), Synced { version: 1, ..Synced::default() }).unwrap();
+        settle(&mut d, &Document::default(), Origin::Server).unwrap();
+        change(&mut d, |d| d.nodes.iter_mut().find(|n| n.id == "b").unwrap().parent = None).unwrap();
+        assert!(find(&d, "x").own_auth.is_none());
+        // Taking it over here is something else.
+        assert!(change(&mut d, |d| d.nodes.iter_mut().find(|n| n.id == "x").unwrap().auth = Auth::Inherit).is_err());
+    }
+
+    fn with_a_folder_from_a_newer_app(role: Role) -> Document {
+        let mut d = doc(role);
+        let folder = json!({ "c": "nodes", "v": { "kind": "folder", "name": "f", "parent": "s",
+            "platform": { "kind": "openstack", "url": "https://x" } } });
+        take(&mut d, "s", "f", &folder.to_string(), Synced { version: 3, ..Synced::default() }).unwrap();
+        assert_eq!(d.shares[0].synced["f"].gap, Gap::Newer);
+        let a = json!({ "c": "nodes", "v": { "host": "a.lan", "name": "a", "parent": "f" } }).to_string();
+        take(&mut d, "s", "a", &a, Synced { version: 1, ..Synced::default() }).unwrap();
+        settle(&mut d, &Document::default(), Origin::Server).unwrap();
+        d
+    }
+
+    #[test]
+    fn what_only_a_newer_app_understands_is_left_alone() {
+        let mut d = with_a_folder_from_a_newer_app(Role::Editor);
+        repair(&mut d, "s");
+        change(&mut d, |d| d.nodes.push(node("personal", None))).unwrap();
+        assert_eq!(ids(&d), ["s"], "neither the folder nor what is in it");
+        assert_eq!(find(&d, "a").share.as_deref(), Some("s"));
+        let mut d = with_a_folder_from_a_newer_app(Role::Viewer);
+        let root = node_text(find(&d, "s")).unwrap();
+        d.shares[0].synced.insert("s".into(), Synced { version: 1, base: base(&root), ..Synced::default() });
+        change(&mut d, |d| d.nodes.push(node("personal", None))).unwrap();
+
+        // An entry that we have an older version of, which keeps working.
+        let mut d = doc(Role::Editor);
+        change(&mut d, |d| d.nodes.push(node("a", Some("s")))).unwrap();
+        sent(&mut d);
+        arrives(&mut d, "a", |v| v["protocol"] = "hologram".into());
+        assert!(ids(&d).is_empty() && find(&d, "a").host == "a.lan");
+        let error = change(&mut d, |d| d.nodes[1].host = "b.lan".into()).unwrap_err().to_string();
+        assert!(error.contains("Someone changed a with a newer version of Postern"), "{error}");
+        change(&mut d, |d| d.nodes[1].favorite = true).unwrap();
+
+        // The folder of the shared vault itself.
+        let mut d = Document { shares: doc(Role::Viewer).shares, ..Document::default() };
+        d.shares[0].name = "Team".into();
+        let root = json!({ "c": "nodes", "v": { "kind": "folder", "via": { "mode": "pigeon" } } }).to_string();
+        take(&mut d, "s", "s", &root, Synced { version: 1, ..Synced::default() }).unwrap();
+        settle(&mut d, &Document::default(), Origin::Server).unwrap();
+        change(&mut d, |d| d.nodes.push(node("personal", None))).unwrap();
+        assert_eq!(find(&d, "s").name, "Team");
+    }
+
+    #[test]
+    fn lost_rights_keep_the_work_as_a_personal_copy() {
+        let mut d = doc(Role::Editor);
+        change(&mut d, |d| d.nodes.extend([node("a", Some("s")), node("b", Some("s")), node("c", Some("s"))])).unwrap();
+        sent(&mut d);
+        change(&mut d, |d| {
+            // One was moved out, one deleted, one changed, and two are new.
+            d.nodes.iter_mut().find(|n| n.id == "a").unwrap().parent = None;
+            d.nodes.retain(|n| n.id != "b");
+            d.nodes.iter_mut().find(|n| n.id == "c").unwrap().host = "changed".into();
+            d.nodes.push(Node { kind: NodeKind::Folder, ..node("new", Some("s")) });
+            d.nodes.push(Node { via: Via::Ssh { connection_id: "c".into() }, ..node("inside", Some("new")) });
+        })
+        .unwrap();
+        let share = d.shares[0].clone();
+        assert_eq!(revert(&mut d, &share).unwrap().as_deref(), Some("Team (my version)"));
+        settle(&mut d, &Document::default(), Origin::Server).unwrap();
+        assert!(ids(&d).is_empty() && ["a", "b", "c"].iter().all(|id| find(&d, id).host == format!("{id}.lan")));
+        let mine = |name: &str| d.nodes.iter().find(|n| n.name == name && n.share.is_none()).unwrap();
+        assert_eq!((mine("a").parent.as_deref(), mine("c").host.as_str()), (None, "changed"));
+        assert_eq!(mine("c").parent.as_ref(), Some(&mine("Team (my version)").id));
+        assert_eq!(mine("inside").parent.as_ref(), Some(&mine("new").id));
+        assert!(matches!(&mine("inside").via, Via::Ssh { connection_id } if *connection_id == mine("c").id));
+        assert!(d.nodes.iter().all(|n| n.name != "b" || n.share.is_some()));
+    }
+
+    #[test]
+    fn an_entry_moves_between_two_shared_vaults() {
+        let mut d = doc(Role::Editor);
+        let member = Member { role: Role::Editor, active: true, ..Member::default() };
+        let roster = Roster { members: [("me".to_owned(), member)].into(), ..Roster::default() };
+        d.shares.push(Share { id: "t".into(), me: "me".into(), roster, ..Share::default() });
+        d.nodes.push(Node { id: "t".into(), kind: NodeKind::Folder, ..Node::default() });
+        settle(&mut d, &Document::default(), Origin::Server).unwrap();
+        change(&mut d, |d| d.nodes.push(node("a", Some("s")))).unwrap();
+        sent(&mut d);
+        // The other server, or the other task, is faster.
+        let text = json!({ "c": "nodes", "v": { "host": "a.lan", "name": "a", "parent": "t" } }).to_string();
+        take(&mut d, "t", "a", &text, Synced { version: 1, ..Synced::default() }).unwrap();
+        assert!(free(&d, &d.shares[1]).is_empty() && find(&d, "a").share.as_deref() == Some("s"));
+        take(&mut d, "s", "a", "", Synced { version: 2, ..Synced::default() }).unwrap();
+        assert_eq!(free(&d, &d.shares[1]), ["a"]);
+        assert!(!outgoing(&d, &d.shares[1]).unwrap().iter().any(|(id, _)| id == "a"), "nobody deletes it");
+        take(&mut d, "t", "a", &text, Synced { version: 1, ..Synced::default() }).unwrap();
+        assert_eq!(find(&d, "a").share.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn kept_entries_do_not_block_the_way_back() {
+        let mut d = doc(Role::Editor);
+        change(&mut d, |d| {
+            d.credentials.push(Credential { id: "c".into(), share: Some("s".into()), ..Credential::default() });
+            let auth = Auth::Saved { credential_id: "c".into() };
+            let folder = Node { kind: NodeKind::Folder, ..node("f", Some("s")) };
+            let via = Via::Ssh { connection_id: "a".into() };
+            d.nodes.extend([folder, Node { auth, ..node("a", Some("f")) }, Node { via, ..node("outside", None) }]);
+        })
+        .unwrap();
+        d.history.push(HistoryEntry { node_id: "a".into(), ..HistoryEntry::default() });
+        detach(&mut d, "s", true);
+        let named = |name: &str| d.nodes.iter().find(|n| n.name == name).unwrap();
+        let old = |id: &String| ["s", "f", "a", "c"].contains(&id.as_str());
+        assert!(!d.nodes.iter().map(|n| &n.id).chain([&d.credentials[0].id]).any(old));
+        assert_eq!(named("a").parent.as_ref(), Some(&named("f").id));
+        assert!(matches!(&named("a").auth, Auth::Saved { credential_id } if *credential_id == d.credentials[0].id));
+        assert!(matches!(&named("outside").via, Via::Ssh { connection_id } if *connection_id == named("a").id));
+        assert_eq!(d.history[0].node_id, named("a").id);
+    }
+
+    #[test]
+    fn a_clash_on_a_folder_loses_nothing() {
+        let mut d = doc(Role::Editor);
+        change(&mut d, |d| d.nodes.push(Node { kind: NodeKind::Folder, ..node("f", Some("s")) })).unwrap();
+        sent(&mut d);
+        change(&mut d, |d| d.nodes[1].auth = own_login().unwrap()).unwrap();
+        let kept = arrives(&mut d, "f", |v| v["auth"] = json!({ "mode": "inline", "username": "theirs" }));
+        assert_eq!(kept.as_deref(), Some("f (my version)"));
+        assert!(matches!(&d.nodes[2].auth, Auth::Inline { login } if login.username == "me"));
+        // Two people who move the same thing do not get a second one.
+        sent(&mut d);
+        change(&mut d, |d| d.nodes[1].order = 5.0).unwrap();
+        assert_eq!(arrives(&mut d, "f", |v| v["order"] = json!(7.0)), None);
+        assert_eq!(find(&d, "f").order, 7.0);
+    }
+
+    #[test]
+    fn our_own_change_does_not_clash_with_us() {
+        let mut d = doc(Role::Editor);
+        change(&mut d, |d| d.nodes.push(node("a", Some("s")))).unwrap();
+        sent(&mut d);
+        change(&mut d, |d| d.nodes[1].host = "first".into()).unwrap();
+        // It was sent, but the connection broke before the answer came. Meanwhile it changes again here.
+        let first = node_text(find(&d, "a")).unwrap();
+        change(&mut d, |d| d.nodes[1].host = "second".into()).unwrap();
+        let synced = Synced { version: 2, by: "me".into(), ..Synced::default() };
+        assert_eq!(take(&mut d, "s", "a", &first, synced).unwrap(), None);
+        assert_eq!((find(&d, "a").host.as_str(), ids(&d)), ("second", vec!["a".to_owned()]));
+    }
+
+    #[test]
+    fn folders_go_first_and_disappear_last() {
+        let mut d = doc(Role::Editor);
+        let folder = |id: &str, parent: &str| Node { kind: NodeKind::Folder, ..node(id, Some(parent)) };
+        change(&mut d, |d| d.nodes.extend([node("a", Some("y")), folder("y", "z"), folder("z", "s")])).unwrap();
+        let order = |d: &Document| -> Vec<String> {
+            outgoing(d, &d.shares[0]).unwrap().into_iter().map(|(id, _)| id).filter(|id| id != "s").collect()
+        };
+        assert_eq!(order(&d), ["z", "y", "a"]);
+        sent(&mut d);
+        change(&mut d, |d| {
+            d.nodes.truncate(1);
+            d.nodes.push(node("b", Some("s")));
+        })
+        .unwrap();
+        assert_eq!(order(&d), ["b", "a", "y", "z"]);
+    }
+
+    #[test]
+    fn an_entry_that_the_server_would_refuse_is_not_saved() {
+        let mut d = doc(Role::Editor);
+        let large = Node { notes: "x".repeat(400_000), ..node("a", Some("s")) };
+        let error = change(&mut d, |d| d.nodes.push(large.clone())).unwrap_err().to_string();
+        assert!(error.contains("a is too large for a shared vault"), "{error}");
+        change(&mut d, |d| d.nodes.push(Node { parent: None, ..large })).unwrap();
     }
 }

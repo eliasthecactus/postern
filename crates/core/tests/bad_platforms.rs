@@ -92,23 +92,25 @@ async fn an_answer_that_comes_too_late_changes_nothing() {
     let (server, trees) = guacamole(&["db"], Duration::from_millis(900)).await;
     trees.lock().unwrap()[0].1 = json!({ "childConnections": [conn("1", "ghost")] });
     let rig = Arc::new(person().await);
+    // Starts it, and comes back while the answer is still on its way.
     let slowly = async |id: &str| {
         let (rig, id) = (rig.clone(), id.to_owned());
         let running = tokio::spawn(async move { refresh(&rig, &id, false).await });
         tokio::time::sleep(Duration::from_millis(300)).await;
-        running
+        Some(running)
     };
     let id = rig.save("nodes", folder("guacamole", &server.uri())).await;
-    let running = slowly(&id).await;
+    let running = slowly(&id).await.unwrap();
     rig.call("item.delete", json!({ "collection": "nodes", "ids": [id] })).await;
     assert_eq!(running.await.unwrap().unwrap_err(), "cancelled");
     assert_eq!(doc(&rig).await["nodes"], json!([]));
 
     let id = rig.save("nodes", folder("guacamole", &server.uri())).await;
-    let running = slowly(&id).await;
+    let running = slowly(&id).await.unwrap();
     rig.call("vault.lock", json!({})).await;
     let dir = tempfile::tempdir().unwrap();
-    let other = json!({ "path": dir.path().join("other.postern"), "name": "Other", "password": "another long password" });
+    let other =
+        json!({ "path": dir.path().join("other.postern"), "name": "Other", "password": "another long password" });
     rig.call("vault.create", other).await;
     assert!(running.await.unwrap().is_err());
     assert_eq!(doc(&rig).await["nodes"], json!([]), "not in the other vault either");
@@ -179,7 +181,8 @@ async fn a_refused_login_is_not_repeated_in_the_background() {
 async fn a_quiet_refresh_does_not_sign_in_to_a_jump_host() {
     let rig = Rig::new(answers(&[("User name", "me"), ("Password", "x")])).await;
     let (port, spy) = Spy::start().await;
-    let jump = json!({ "name": "jump", "host": "127.0.0.1", "port": port, "auth": { "mode": "prompt", "username": "me" } });
+    let jump =
+        json!({ "name": "jump", "host": "127.0.0.1", "port": port, "auth": { "mode": "prompt", "username": "me" } });
     let jump = rig.save("nodes", jump).await;
     let mut platform = folder("guacamole", "http://127.0.0.1:9/guacamole");
     platform["via"] = json!({ "mode": "ssh", "connectionId": jump });

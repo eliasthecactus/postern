@@ -166,11 +166,20 @@ pub fn fingerprint(der: &[u8]) -> String {
     format!("SHA256:{}", hex.join(":"))
 }
 
-/// Eight digits that two people can compare to be sure they mean the same person.
+/// Sixteen digits that two people can compare to be sure they mean the same person. With much fewer, someone
+/// could try keys until the digits are the same.
 pub fn code(id: &str) -> String {
     let digest = Sha256::digest(statement("code", &[id]));
-    let number = u64::from_be_bytes(digest[..8].try_into().unwrap()) % 100_000_000;
-    format!("{:04} {:04}", number / 10_000, number % 10_000)
+    let number = u64::from_be_bytes(digest[..8].try_into().unwrap()) % 10_000_000_000_000_000;
+    let digits = format!("{number:016}");
+    [0, 4, 8, 12].map(|i| &digits[i..i + 4]).join(" ")
+}
+
+/// Whether a public key can receive anything. A few special ones give the same secret for everybody, and
+/// encrypting to them fails.
+pub fn check_lock(lock: &str) -> Result<()> {
+    let shared = StaticSecret::from([1; 32]).diffie_hellman(&PublicKey::from(decode_key(lock)?));
+    if shared.was_contributory() { Ok(()) } else { Err(Error::Malformed) }
 }
 
 #[cfg(test)]
@@ -217,8 +226,8 @@ mod tests {
     }
 
     #[test]
-    fn codes_are_eight_digits() {
+    fn codes_are_sixteen_digits() {
         let code = code(&Identity::generate().id());
-        assert!(code.len() == 9 && code.chars().all(|c| c.is_ascii_digit() || c == ' '), "{code}");
+        assert!(code.len() == 19 && code.chars().all(|c| c.is_ascii_digit() || c == ' '), "{code}");
     }
 }

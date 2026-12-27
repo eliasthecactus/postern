@@ -3,18 +3,26 @@
 mod store;
 pub mod tls;
 
-use std::{convert::Infallible, path::Path, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    io,
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, ready},
+    time::Duration,
+};
 
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::{Request, Response, StatusCode, body::Bytes, header, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use postern_share::{Ask, Call, Code, Entered, PROTOCOL, Refusal, Say, Standing, crypto, roster::Role};
+use postern_share::{Ask, Call, Code, Entered, FEW, PROTOCOL, Refusal, Say, Standing, crypto, roster::Role};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
     sync::{Semaphore, watch},
 };
@@ -29,6 +37,8 @@ use tls::Tls;
 const MAX_CONNECTIONS: usize = 2000;
 /// Large enough for the largest entry and for a new key for everyone.
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
+/// How much someone may send before they have said who they are.
+const MAX_BEFORE: usize = 64 * 1024;
 /// Whoever has not said who they are by then is sent away.
 const PATIENCE: Duration = Duration::from_secs(15);
 const PING: Duration = Duration::from_secs(25);
@@ -45,6 +55,29 @@ pub struct Server {
 
 fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// Creates an empty file that only we can read, or takes the rights of others away from an existing one.
+fn private(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        options.open(path)?.set_permissions(std::fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    options.open(path).map(drop)
+}
+
+/// Creates a folder for us alone. One that is there already keeps the rights that somebody gave it.
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 fn refusal<T>(code: Code, message: impl Into<String>) -> Result<T, Refusal> {
@@ -169,7 +202,9 @@ impl Server {
             let Ok(stream) = upgraded.await else { return };
             let config =
                 WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
-            let socket = WebSocketStream::from_raw_socket(TokioIo::new(stream), Side::Server, Some(config)).await;
+            let config = config.read_buffer_size(16 * 1024);
+            let stream = Gate { stream: TokioIo::new(stream), left: Some(MAX_BEFORE) };
+            let socket = WebSocketStream::from_raw_socket(stream, Side::Server, Some(config)).await;
             Session { server: self, nonce: crypto::encode(crypto::random::<24>()), who: None, failures: 0 }
                 .talk(socket)
                 .await;
@@ -183,6 +218,38 @@ impl Server {
     }
 }
 
+/// Lets only so much through until we know who is there.
+struct Gate<S> {
+    stream: S,
+    left: Option<usize>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Gate<S> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+        let read = buf.filled().len() - before;
+        if let Some(left) = &mut self.left {
+            *left = left.checked_sub(read).ok_or(io::ErrorKind::InvalidData)?;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Gate<S> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 struct Session {
     server: Arc<Server>,
     /// Signed by whoever enters, so a recorded signature is worth nothing on another connection.
@@ -192,7 +259,7 @@ struct Session {
 }
 
 impl Session {
-    async fn talk<S: AsyncRead + AsyncWrite + Unpin>(mut self, mut socket: WebSocketStream<S>) {
+    async fn talk<S: AsyncRead + AsyncWrite + Unpin>(mut self, mut socket: WebSocketStream<Gate<S>>) {
         let write = |say: &Say| Message::text(serde_json::to_string(say).expect("an answer is plain data"));
         let hello =
             Say::Hello { protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), nonce: self.nonce.clone() };
@@ -215,6 +282,7 @@ impl Session {
                             let result = tokio::task::block_in_place(|| self.handle(call.ask));
                             if let Some((space, _)) = self.who.as_ref().filter(|(s, _)| Some(&s.id) != before.as_ref()) {
                                 news = Some(space.news.subscribe());
+                                socket.get_mut().left = None;
                             }
                             match result {
                                 Ok(ok) => Say::Answer { n: call.n, ok },
@@ -260,7 +328,9 @@ impl Session {
         } else if !roster.closed && roster.invites.get(id).is_some_and(|i| i.is_open(now())) {
             Some(Standing::Invited)
         } else {
-            state.requests.iter().any(|r| r.person.id == id).then_some(Standing::Waiting)
+            let mut asked = state.requests.iter().filter(|r| r.person.id == id);
+            let open = |invite: &str| roster.invites.get(invite).is_some_and(|i| i.is_open(now()));
+            asked.any(|r| open(&r.invite)).then_some(Standing::Waiting)
         }
     }
 
@@ -333,6 +403,13 @@ impl Session {
                 }
                 let (items, seq, more) = store.items(space, after).map_err(|e| broken(&e))?;
                 Ok(json!(postern_share::Items { items, seq, more }))
+            }
+            Ask::Get { ids } => {
+                if !member || ids.len() > FEW {
+                    return not_allowed();
+                }
+                let items = store.get(space, &ids).map_err(|e| broken(&e))?;
+                Ok(json!(postern_share::Items { items, seq: 0, more: false }))
             }
             Ask::Put { item } => {
                 if role < Some(Role::Editor) || item.by != *me {

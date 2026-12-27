@@ -197,26 +197,6 @@ async fn work_goes_on_without_the_server() {
     }
 }
 
-impl Site {
-    /// Copies the server's data, as a nightly backup would.
-    fn backup(&self) -> tempfile::TempDir {
-        let backup = tempfile::tempdir().unwrap();
-        self.server.backup(&backup.path().join("postern.db")).unwrap();
-        for file in ["server.crt", "server.key"] {
-            std::fs::copy(self.dir.path().join(file), backup.path().join(file)).unwrap();
-        }
-        backup
-    }
-
-    async fn restore(&mut self, backup: &tempfile::TempDir) {
-        self.unplug().await;
-        let (server, backend) = start(&mut self.tasks, backup.path()).await;
-        self.server = server;
-        *self.backend.lock().unwrap() = backend;
-        self.plug().await;
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_server_learns_from_the_apps() {
     let mut site = Site::new().await;

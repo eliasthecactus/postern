@@ -30,7 +30,8 @@ fn careful() -> (Arc<Mutex<bool>>, common::Answer) {
 fn questions(rig: &Rig) -> Vec<String> {
     let all = std::mem::take(&mut *rig.prompts.lock().unwrap());
     let all = all.iter().filter(|p| p["type"] != "identity");
-    all.map(|p| format!("{}\n{}", p["title"].as_str().unwrap_or_default(), p["detail"].as_str().unwrap_or_default())).collect()
+    all.map(|p| format!("{}\n{}", p["title"].as_str().unwrap_or_default(), p["detail"].as_str().unwrap_or_default()))
+        .collect()
 }
 
 async fn open(rig: &Rig, name: &str) -> common::View {
@@ -119,7 +120,10 @@ async fn commands_and_tunnels_of_others_are_shown_first() {
     until("the command", async || node(&ben, "web").await["ssh"]["startupCommand"] != "").await;
     cancelled(&ben, "web").await;
     let asked = questions(&ben).remove(0);
-    assert!(asked.contains("Runs there after signing in: useradd x\\nServer: honest.lan"), "one line stays one: {asked}");
+    assert!(
+        asked.contains("Runs there after signing in: useradd x\\nServer: honest.lan"),
+        "one line stays one: {asked}"
+    );
     assert!(asked.contains("Tunnel: 0.0.0.0:4444 there leads to 127.0.0.1:5432 here, starts by itself"), "{asked}");
     assert!(asked.contains("SSH agent"), "{asked}");
     assert!(!spy.heard().contains("useradd") && !spy.heard().contains("tunnel"));

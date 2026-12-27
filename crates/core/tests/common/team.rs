@@ -86,6 +86,24 @@ impl Site {
     pub fn url(&self) -> String {
         format!("https://{}", self.address)
     }
+
+    /// Copies the server's data, as a nightly backup would.
+    pub fn backup(&self) -> tempfile::TempDir {
+        let backup = tempfile::tempdir().unwrap();
+        self.server.backup(&backup.path().join("postern.db")).unwrap();
+        for file in ["server.crt", "server.key"] {
+            std::fs::copy(self.dir.path().join(file), backup.path().join(file)).unwrap();
+        }
+        backup
+    }
+
+    pub async fn restore(&mut self, backup: &tempfile::TempDir) {
+        self.unplug().await;
+        let (server, backend) = start(&mut self.tasks, backup.path()).await;
+        self.server = server;
+        *self.backend.lock().unwrap() = backend;
+        self.plug().await;
+    }
 }
 
 pub async fn person() -> Rig {

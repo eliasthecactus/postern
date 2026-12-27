@@ -257,3 +257,99 @@ async fn plain_requests_and_web_pages() {
     assert!(http(&site, &format!("{upgrade}Origin: https://evil.example\r\n\r\n")).await.starts_with("HTTP/1.1 403"));
     assert!(http(&site, &format!("{upgrade}\r\n")).await.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_else_on_the_machine_can_read_the_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let team = team().await;
+    let dir = team.site._dir.path().join("deep").join("data");
+    let server = Server::open(&dir).unwrap();
+    let copy = dir.join("copy.db");
+    std::fs::write(&copy, "an older copy, for everyone").unwrap();
+    // Every night again, and the one before is replaced.
+    server.backup(&copy).unwrap();
+    server.backup(&copy).unwrap();
+    postern_server::tls::Tls::open(None, &dir).unwrap();
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for file in ["postern.db", "postern.db-wal", "postern.db-shm", "server.key", "copy.db"] {
+        assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
+    }
+    assert_eq!(mode(&dir), 0o700);
+    std::fs::rename(&copy, dir.join("postern.db")).unwrap();
+    for file in ["postern.db-wal", "postern.db-shm"] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    assert_eq!(Server::open(&dir).unwrap().key(), server.key(), "and it can be restored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unusual_content_stops_nobody() {
+    let mut team = team().await;
+    let editor = team.member(Role::Editor).await;
+    let mut item = team.item(&editor, "item-0001", 1);
+    // Signed as it is. The server cannot know that no app would write this. It has more bytes than characters.
+    item.blob = "\u{1F600}".repeat(100_000);
+    let parts = [item.version.to_string(), item.epoch.to_string(), item.at.to_string()];
+    let hash = crypto::hash(item.blob.as_bytes());
+    item.sig = editor.sign("item", &[SPACE, &item.id, &parts[0], &parts[1], &parts[2], &hash]);
+    let mut talk = Talk::new(&team.site).await;
+    talk.enter(&editor).await.unwrap();
+    talk.ask(Ask::Put { item }).await.unwrap();
+
+    let again = Server::open(team.site._dir.path()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    team.site.address = listener.local_addr().unwrap();
+    tokio::spawn(again.run(listener, None));
+    let mut talk = Talk::new(&team.site).await;
+    talk.enter(&team.owner).await.unwrap();
+    talk.ask(Ask::Put { item: team.item(&team.owner, "item-0001", 2) }).await.unwrap();
+    let mut other = Talk::new(&team.site).await;
+    other.enter(&editor).await.unwrap();
+    let found = other.ask(Ask::Get { ids: vec!["item-0001".into(), "item-0002".into()] }).await.unwrap();
+    assert_eq!((found["items"].as_array().unwrap().len(), &found["items"][0]["version"]), (1, &json!(2)));
+    let many = (0..9).map(|n| format!("item-{n:04}")).collect();
+    assert!(other.ask(Ask::Get { ids: many }).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_cannot_fill_the_memory() {
+    let team = team().await;
+    let mut talk = Talk::new(&team.site).await;
+    let space = "x".repeat(200_000);
+    let ask = Ask::Enter { space, id: team.owner.id(), sig: String::new() };
+    let _ = talk.socket.send(Message::text(serde_json::to_string(&Call { n: 1, ask }).unwrap())).await;
+    talk.over().await;
+    let mut talk = Talk::new(&team.site).await;
+    talk.enter(&team.owner).await.unwrap();
+    let mut item = team.item(&team.owner, "item-0001", 1);
+    item.blob = "x".repeat(1_000_000);
+    assert!(talk.ask(Ask::Put { item }).await.is_err(), "refused, but heard");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_ends_with_the_invite() {
+    let mut team = team().await;
+    let (invite, ben) = (Identity::generate(), Identity::generate());
+    let op = Op::Invite {
+        id: invite.id(),
+        lock: invite.lock(),
+        role: Role::Viewer,
+        approval: true,
+        uses: 0,
+        expires: 0,
+        key: None,
+    };
+    team.append(op).await;
+    let mut talk = Talk::new(&team.site).await;
+    talk.enter(&invite).await.unwrap();
+    let request = postern_share::Request::new(SPACE, &invite, postern_share::Person::new(SPACE, &ben, "Ben"), now());
+    talk.ask(Ask::Request { request }).await.unwrap();
+    let mut waiting = Talk::new(&team.site).await;
+    assert_eq!(waiting.enter(&ben).await.unwrap()["standing"], "waiting");
+    team.append(Op::Revoke { id: invite.id(), rotation: None }).await;
+    assert_eq!(waiting.enter(&ben).await.unwrap_err().0, Code::Unknown);
+    let mut owner = Talk::new(&team.site).await;
+    owner.enter(&team.owner).await.unwrap();
+    assert_eq!(owner.ask(Ask::Requests {}).await.unwrap(), json!([]));
+}

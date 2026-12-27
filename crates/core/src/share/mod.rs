@@ -11,7 +11,7 @@ use std::{
 };
 
 use postern_share::{
-    Ask, Code, Entry, Identity, Item, Items, Key, Op, Person, Request, Role, Roster, Rotation, Signed, Standing,
+    Ask, Code, Entry, FEW, Identity, Item, Items, Key, Op, Person, Request, Role, Roster, Rotation, Signed, Standing,
     Ticket, Without, crypto, roster::key_context,
 };
 use serde_json::{Value, json};
@@ -49,6 +49,60 @@ impl Shares {
     pub fn stop(&self) {
         self.0.lock().unwrap().drain().for_each(|(_, w)| w.task.abort());
     }
+}
+
+/// What the server did not take.
+#[derive(Default)]
+struct Sent {
+    /// Someone else was faster with these.
+    outdated: HashSet<String>,
+    /// Names, and what the server says.
+    refused: Vec<(String, String)>,
+}
+
+/// What to do with a version from the server.
+enum Found {
+    /// We have it.
+    Known,
+    /// The text of the entry, empty if it was deleted.
+    New(String),
+    /// We have a later one, but the server lost it.
+    Older(String),
+    /// Genuine, but written with an old key after everything with that key had been read.
+    Late,
+    /// Damaged, or by someone without the right to do so.
+    Broken,
+    /// The key is newer than our member list, so there is something to read first.
+    Ahead,
+}
+
+fn judge(share: &Share, item: &Item, again: bool) -> Found {
+    let known = share.synced.get(&item.id);
+    let same = known.is_some_and(|k| k.version == item.version && k.sig == item.sig);
+    if same && !(again && known.is_some_and(|k| k.gap != Gap::None)) {
+        return Found::Known;
+    }
+    if item.epoch > share.roster.epoch {
+        return Found::Ahead;
+    }
+    let text = match open_item(share, item) {
+        Ok(text) => text,
+        Err(e) => {
+            tracing::warn!("an entry of a shared vault was left out: {e}");
+            return if same { Found::Known } else { Found::Broken };
+        }
+    };
+    if same {
+        return Found::New(text);
+    }
+    if known.is_some_and(|k| item.version < k.version || item.at < k.at) {
+        return if again { Found::Older(text) } else { Found::Known };
+    }
+    // An older key than before means that someone who no longer has the new one wrote this.
+    if item.epoch < share.read || known.is_some_and(|k| item.epoch < k.epoch) {
+        return Found::Late;
+    }
+    Found::New(text)
 }
 
 /// How many entries of the member list are kept here.
@@ -204,6 +258,9 @@ impl Core {
     async fn round(self: &Arc<Self>, id: &str, link: &mut Link) -> Result<Round, Fail> {
         let turn = self.share_turn(id);
         let _turn = turn.lock().await;
+        // A refusal may mean that our rights ended a moment ago. Then the member list says so.
+        let mut refused = false;
+        let mut again = HashSet::new();
         // Every pass answers to a change that someone else made in between.
         for _ in 0..20 {
             link.news = false;
@@ -221,7 +278,7 @@ impl Core {
                 entries.extend(page);
             }
             if !entries.is_empty() {
-                self.mutate_from(Origin::Server, |doc| {
+                let undone = self.mutate_from(Origin::Server, |doc| {
                     let start = share.roster.next;
                     let share = share_of_mut(doc, id)?;
                     let could = share.can_edit();
@@ -229,12 +286,15 @@ impl Core {
                     let known = usize::try_from(share.roster.next - start).unwrap_or(0).min(entries.len());
                     share.follow(&entries[known..])?;
                     share.waiting &= share.role().is_none();
-                    if could && !share.can_edit() {
+                    if could && !share.can_edit() && share.role().is_some() {
                         let share = share.clone();
-                        form::revert(doc, &share)?;
+                        return Ok(Some((name_of(doc, &share), form::revert(doc, &share)?)));
                     }
-                    Ok(())
+                    Ok(None)
                 })?;
+                if let Some((name, folder)) = undone {
+                    (self.emit)("share-undone", json!({ "id": id, "name": name, "folder": folder }));
+                }
             }
             let share = self.share(id)?;
             if share.role().is_none() || share.roster.closed {
@@ -249,11 +309,38 @@ impl Core {
                     _ => continue,
                 }
             }
-            self.pull(id, link).await?;
-            if self.push(id, link).await? {
-                self.requests(id, link).await?;
-                return Ok(Round::Done);
+            match self.pull(id, link, &std::mem::take(&mut again)).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) if e.is(Code::Refused) && !refused => {
+                    refused = true;
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
+            let sent = self.push(id, link).await?;
+            if !sent.refused.is_empty() && !refused {
+                refused = true;
+                continue;
+            }
+            if !sent.outdated.is_empty() {
+                again = sent.outdated;
+                continue;
+            }
+            match self.requests(id, link).await {
+                Err(e) if e.is(Code::Refused) && !refused => {
+                    refused = true;
+                    continue;
+                }
+                result => result?,
+            }
+            // One entry that the server does not take is no reason to stop with everything else.
+            let stuck = sent.refused.first().map_or(String::new(), |(name, why)| match sent.refused.len() {
+                1 => format!("{name} could not be sent. {why}"),
+                n => format!("{name} and {} more could not be sent. {why}", n - 1),
+            });
+            self.share_news(id, |s| s["stuck"] = stuck.into());
+            return Ok(Round::Done);
         }
         Err(Error::Network("The shared vault changes faster than it can be read.".into()).into())
     }
@@ -266,6 +353,15 @@ impl Core {
         }
         let missing = usize::try_from(ours - next).ok().and_then(|n| share.log.len().checked_sub(n));
         let Some(missing) = missing.filter(|_| next < ours) else { return Err(forked().into()) };
+        // Since we entered, another connection of ours may have added something.
+        let there: Vec<Signed> = link.ask_for(Ask::Log { from: next }).await?;
+        if there.iter().zip(&share.log[missing..]).any(|(a, b)| a != b) {
+            return Err(forked().into());
+        }
+        let missing = (missing + there.len()).min(share.log.len());
+        if missing == share.log.len() {
+            return Ok(());
+        }
         if share.role() != Some(Role::Owner) {
             let text = "The server lost the latest changes to the member list. They come back as soon as an owner is connected.";
             return Err(Error::Network(text.into()).into());
@@ -279,119 +375,161 @@ impl Core {
         Ok(())
     }
 
-    async fn pull(self: &Arc<Self>, id: &str, link: &mut Link) -> Result<(), Fail> {
+    /// Reads the entries that changed, and those in `again` in any case. `false` says that the member list has
+    /// to be read first.
+    async fn pull(self: &Arc<Self>, id: &str, link: &mut Link, again: &HashSet<String>) -> Result<bool, Fail> {
         // After a restart the server may know less than before, and after an update this app may know more.
         let run = format!("{}/{}", link.run, env!("CARGO_PKG_VERSION"));
-        let full = self.share(id)?.run != run;
-        let (mut after, mut seen) = (if full { 0 } else { self.share(id)?.seq }, HashSet::new());
+        let share = self.share(id)?;
+        let (full, epoch) = (share.run != run, share.roster.epoch);
+        let (mut after, mut seen) = (if full { 0 } else { share.seq }, HashSet::new());
+        drop(share);
         loop {
-            let share = self.share(id)?;
             let page: Items = link.ask_for(Ask::Items { after }).await?;
-            let (mut genuine, mut older) = (Vec::new(), Vec::new());
-            for item in &page.items {
-                seen.insert(item.id.clone());
-                let known = share.synced.get(&item.id).map_or((0, ""), |s| (s.version, s.sig.as_str()));
-                if (item.version, item.sig.as_str()) == known {
-                    continue;
-                }
-                if item.version < known.0 {
-                    if full && let Ok(text) = open_item(&share, item) {
-                        older.push((item, text));
-                    }
-                    continue;
-                }
-                match read_item(&share, item) {
-                    Ok(text) => genuine.push((item, text)),
-                    // The key is newer than our member list, so there is something to read first.
-                    Err(_) if item.epoch > share.roster.epoch => return Ok(()),
-                    Err(e) => tracing::warn!("an entry of a shared vault was left out: {e}"),
-                }
-            }
-            let mut kept = Vec::new();
+            seen.extend(page.items.iter().map(|i| i.id.clone()));
             let last = !page.more;
-            if !genuine.is_empty() || !older.is_empty() || (last && (full || page.seq != share.seq)) {
-                self.mutate_from(Origin::Server, |doc| {
-                    for (item, text) in &older {
-                        form::rewind(doc, id, &item.id, Some((text, item.version, item.sig.clone())))?;
-                    }
-                    if full && last {
+            let share = self.share(id)?;
+            let must = last && (full || page.seq != share.seq || epoch != share.read);
+            let end = |doc: &mut Document| {
+                if last {
+                    if full {
                         let lost = share_of(doc, id)?.synced.keys().filter(|k| !seen.contains(*k)).cloned();
                         for item in lost.collect::<Vec<_>>() {
                             form::rewind(doc, id, &item, None)?;
                         }
                     }
-                    for (item, text) in &genuine {
-                        let known = share_of(doc, id)?.synced.get(&item.id).cloned().unwrap_or_default();
-                        if item.version < known.version || item.sig == known.sig {
-                            continue;
-                        }
-                        let (by, sig) = (item.by.clone(), item.sig.clone());
-                        let (version, epoch, at) = (item.version, item.epoch, item.at);
-                        let synced = Synced { version, epoch, sig, by, at, ..Synced::default() };
-                        match form::merge(doc, id, &item.id, text, synced) {
-                            Ok(copy) => kept.extend(copy),
-                            Err(e) => tracing::warn!("an entry of a shared vault was left out: {e}"),
-                        }
+                    let share = share_of_mut(doc, id)?;
+                    (share.seq, share.run, share.read) = (page.seq, run.clone(), epoch);
+                    if share.can_edit() {
+                        form::repair(doc, id);
                     }
-                    if last {
-                        let share = share_of_mut(doc, id)?;
-                        (share.seq, share.run) = (page.seq, run.clone());
-                        if share.can_edit() {
-                            form::repair(doc, id);
-                        }
-                    } else if !full {
-                        share_of_mut(doc, id)?.seq = page.seq;
-                    }
-                    Ok(())
-                })?;
-            }
-            for name in kept {
-                (self.emit)("share-kept", json!({ "id": id, "name": name }));
+                } else if !full {
+                    share_of_mut(doc, id)?.seq = page.seq;
+                }
+                Ok(())
+            };
+            if !self.take_over(share, &page.items, full, must, end)? {
+                return Ok(false);
             }
             if last {
-                return Ok(());
+                break;
             }
             after = page.seq;
         }
+        let mut wanted = again.clone();
+        wanted.extend(self.read(|doc| Ok(form::free(doc, share_of(doc, id)?)))?);
+        let wanted: Vec<String> = wanted.into_iter().collect();
+        for ids in wanted.chunks(FEW) {
+            let found: Items = link.ask_for(Ask::Get { ids: ids.to_vec() }).await?;
+            let lost: Vec<_> = ids.iter().filter(|id| !found.items.iter().any(|i| i.id == **id)).collect();
+            let end = |doc: &mut Document| lost.iter().try_for_each(|item| form::rewind(doc, id, item, None));
+            if !self.take_over(self.share(id)?, &found.items, true, !lost.is_empty(), end)? {
+                return Ok(false);
+            }
+        }
+        // Something that was moved out of this one may be what another one is waiting for.
+        if self.read(|doc| Ok(doc.shares.iter().any(|s| s.id != id && !form::free(doc, s).is_empty())))? {
+            self.shares.wake();
+        }
+        Ok(true)
     }
 
-    /// `false` says that someone else was faster with something, so that a new round is needed.
-    async fn push(self: &Arc<Self>, id: &str, link: &mut Link) -> Result<bool, Fail> {
-        let share = self.share(id)?;
-        if !share.can_edit() {
+    /// Puts what the server sent into the vault, and does `end` in the same step. `again` is for entries that
+    /// may be older than what we know, or that could not be read before.
+    fn take_over(
+        &self,
+        share: Share,
+        items: &[Item],
+        again: bool,
+        must: bool,
+        end: impl FnOnce(&mut Document) -> Result<()>,
+    ) -> Result<bool> {
+        let id = share.id.as_str();
+        let mut found = Vec::new();
+        for item in items {
+            match judge(&share, item, again) {
+                Found::Known => {}
+                Found::Ahead => return Ok(false),
+                other => found.push((item, other)),
+            }
+        }
+        if found.is_empty() && !must {
             return Ok(true);
+        }
+        let (mut kept, mut complete) = (Vec::new(), true);
+        self.mutate_from(Origin::Server, |doc| {
+            for (item, what) in &found {
+                // A second window of the app may have been faster.
+                let state = |s: &Share| s.synced.get(&item.id).map(|s| (s.version, s.sig.clone(), s.gap));
+                if state(share_of(doc, id)?) != state(&share) {
+                    complete = false;
+                    continue;
+                }
+                let (version, epoch, at) = (item.version, item.epoch, item.at);
+                let (sig, by) = (item.sig.clone(), item.by.clone());
+                let synced = Synced { version, epoch, sig, by, at, ..Synced::default() };
+                match what {
+                    Found::New(text) => kept.extend(form::take(doc, id, &item.id, text, synced)?),
+                    Found::Older(text) => {
+                        let there = Some((text.as_str(), version, item.sig.clone()));
+                        form::rewind(doc, id, &item.id, there)
+                            .or_else(|_| form::leave_out(doc, id, &item.id, synced, Gap::Newer))?;
+                    }
+                    Found::Late => form::refuse(doc, id, &item.id, synced)?,
+                    _ => form::leave_out(doc, id, &item.id, synced, Gap::Broken)?,
+                }
+            }
+            end(doc)
+        })?;
+        for name in kept {
+            (self.emit)("share-kept", json!({ "id": id, "name": name }));
+        }
+        Ok(complete)
+    }
+
+    /// Sends what was changed here.
+    async fn push(self: &Arc<Self>, id: &str, link: &mut Link) -> Result<Sent, Fail> {
+        let share = self.share(id)?;
+        let mut sent = Sent::default();
+        if !share.can_edit() {
+            return Ok(sent);
         }
         let changes = self.read(|doc| form::outgoing(doc, share_of(doc, id)?))?;
         let (me, epoch) = (share.identity()?, share.roster.epoch);
         let key = share.key(epoch)?;
-        let (mut sent, mut problem) = (Vec::new(), None);
-        let mut complete = true;
+        let (mut done, mut problem) = (Vec::new(), None);
         for (item, text) in changes {
             let known = share.synced.get(&item).cloned().unwrap_or_default();
             let version = known.version + 1;
             let raw = form::complete(&known, &text)?;
-            let sent_text = if raw.is_empty() { &text } else { &raw };
-            let sealed = Item::seal(&me, &key, id, epoch, &item, version, now(), sent_text.as_bytes());
+            let full_text = if raw.is_empty() { &text } else { &raw };
+            // Later than the version before, even if a clock is wrong. So nobody can pass off an old one as new.
+            let at = now().max(known.at.saturating_add(1));
+            let sealed = Item::seal(&me, &key, id, epoch, &item, version, at, full_text.as_bytes());
             let (by, at, sig) = (sealed.by.clone(), sealed.at, sealed.sig.clone());
             match link.ask(Ask::Put { item: sealed }).await {
                 Ok(_) => {
                     let (base, raw) = (Secret::new(text), Secret::new(raw));
-                    sent.push((item, Synced { version, epoch, sig, base, raw, by, at }));
+                    done.push((item, Synced { version, epoch, sig, base, raw, by, at, gap: Gap::None }));
                 }
-                Err(e) if e.is(Code::Outdated) => complete = false,
+                Err(e) if e.is(Code::Outdated) => drop(sent.outdated.insert(item)),
+                Err(Fail::Refused(refusal)) if refusal.code == Code::Refused => {
+                    let name = self.read(|doc| Ok(form::name_in(doc, &item).cloned()))?;
+                    sent.refused.push((name.unwrap_or_else(|| "A deleted entry".into()), refusal.message));
+                }
                 Err(e) => {
                     problem = Some(e);
                     break;
                 }
             }
         }
-        if !sent.is_empty() {
+        if !done.is_empty() {
             self.mutate_from(Origin::Server, |doc| {
-                share_of_mut(doc, id)?.synced.extend(sent);
+                share_of_mut(doc, id)?.synced.extend(done);
                 Ok(())
             })?;
         }
-        problem.map_or(Ok(complete), Err)
+        problem.map_or(Ok(sent), Err)
     }
 
     /// Who waits for an owner to say yes.
@@ -532,9 +670,8 @@ impl Core {
             "share.role" => {
                 let (person, role) = (text("person")?, role()?);
                 self.change_members(&id, |share, at| {
-                    let now = share.roster.role(&person).unwrap_or_default();
-                    let less = now >= Role::Editor && role < Role::Editor;
-                    let rotation = less.then(|| rotation(share, at, Without::Rights(&person))).transpose()?;
+                    let needed = share.roster.needs_rotation(&person, role);
+                    let rotation = needed.then(|| rotation(share, at, Without::Rights(&person))).transpose()?;
                     Ok(Op::Role { id: person.clone(), role, rotation })
                 })
                 .await?;
@@ -561,6 +698,11 @@ impl Core {
                 if params["force"] != true && !waiting {
                     let delete = method == "share.delete";
                     let op = |_: &Share, _| Ok(if delete { Op::Close {} } else { Op::Leave {} });
+                    // The answer may get lost. Whoever finds out later that it is over has to know this.
+                    self.mutate_from(Origin::Server, |doc| {
+                        share_of_mut(doc, &id)?.keep = keep;
+                        Ok(())
+                    })?;
                     if let Err(e) = self.change_members(&id, op).await {
                         self.follow_share(&id);
                         return Err(e);
@@ -578,6 +720,7 @@ impl Core {
             worker.task.abort();
         }
         self.mutate_from(Origin::Server, |doc| {
+            let keep = keep || share_of(doc, id).is_ok_and(|s| s.keep);
             detach(doc, id, keep);
             Ok(())
         })?;
@@ -607,8 +750,8 @@ impl Core {
             share.roster.clone().apply(&entry).map_err(failed)?;
             match link.ask(Ask::Append { entry }).await {
                 Ok(_) => {
-                    // Leaving and deleting end the round, which is no failure.
-                    let _ = self.round(id, &mut link).await?;
+                    // It is done. If the news cannot be read now, there is a next round.
+                    let _ = self.round(id, &mut link).await;
                     return Ok(());
                 }
                 Err(e) if e.is(Code::Outdated) => {}
@@ -780,14 +923,6 @@ fn rotation(share: &Share, at: i64, without: Without) -> Result<Rotation> {
     Ok(share.roster.rotation(at, without, &current).map_err(failed)?.0)
 }
 
-fn read_item(share: &Share, item: &Item) -> Result<String> {
-    // An older key than before means that someone who no longer has the new one wrote this.
-    if share.synced.get(&item.id).is_some_and(|s| item.epoch < s.epoch) {
-        return Err(Error::Protocol("It was written with a key that is no longer in use.".into()));
-    }
-    open_item(share, item)
-}
-
 fn open_item(share: &Share, item: &Item) -> Result<String> {
     item.verify(&share.id).map_err(failed)?;
     if !share.roster.may_have_written(&item.by, item.epoch) {
@@ -859,13 +994,25 @@ async fn session(core: &Arc<Core>, id: &str, wake: &Notify, pause: &mut u64) -> 
         }
         loop {
             if core.round(id, &mut link).await? == Round::Ended {
-                let name = core.read(|doc| Ok(name_of(doc, share_of(doc, id)?)))?;
-                (core.emit)("share-lost", json!({ "id": id, "name": name }));
+                let (name, keep) = core.read(|doc| {
+                    let share = share_of(doc, id)?;
+                    Ok((name_of(doc, share), share.keep))
+                })?;
+                if !keep {
+                    (core.emit)("share-lost", json!({ "id": id, "name": name }));
+                }
                 // Ends this task too, so it has to be the last thing.
                 core.end_share(id, false)?;
                 return Ok(());
             }
             core.share_state(id, "online", "");
+            if core.read(|doc| Ok(share_of(doc, id)?.keep))? {
+                // We wanted to leave, but the server never heard of it.
+                core.mutate_from(Origin::Server, |doc| {
+                    share_of_mut(doc, id)?.keep = false;
+                    Ok(())
+                })?;
+            }
             *pause = 1;
             tokio::select! {
                 result = link.wait() => result?,
