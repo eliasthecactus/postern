@@ -54,13 +54,8 @@ impl Imported {
             parent = Some(match existing {
                 Some(folder) => folder.id.clone(),
                 None => {
-                    let folder = Node {
-                        id: new_id(),
-                        parent,
-                        kind: NodeKind::Folder,
-                        name: name.to_owned(),
-                        ..Node::default()
-                    };
+                    let folder =
+                        Node { id: new_id(), parent, kind: NodeKind::Folder, name: name.to_owned(), ..Node::default() };
                     let id = folder.id.clone();
                     self.nodes.push(folder);
                     id
@@ -75,7 +70,9 @@ impl Imported {
         for node in self.nodes.iter().filter(|n| n.kind == NodeKind::Connection) {
             *protocols.entry(node.protocol).or_default() += 1;
         }
-        let secrets = |v: &Value| v.to_string().matches(r#""$secret":""#).count() - v.to_string().matches(r#""$secret":"""#).count();
+        let secrets = |v: &Value| {
+            v.to_string().matches(r#""$secret":""#).count() - v.to_string().matches(r#""$secret":"""#).count()
+        };
         json!({
             "format": self.format,
             "connections": protocols.values().sum::<usize>(),
@@ -164,7 +161,7 @@ pub fn read_file(path: &Path, password: Option<&str>) -> Result<Imported> {
 /// Windows tools save UTF-16 with a byte order mark.
 fn decode_text(raw: &[u8]) -> String {
     let wide = |f: fn([u8; 2]) -> u16| {
-        String::from_utf16_lossy(&raw[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>())
+        String::from_utf16_lossy(&raw[2..].as_chunks().0.iter().map(|c| f(*c)).collect::<Vec<_>>())
     };
     match raw {
         [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
@@ -221,8 +218,7 @@ struct ExportFile {
 /// With a password the export is encrypted and complete. Without one, secrets are left out.
 pub fn export(doc: &Document, password: Option<&str>) -> Result<Vec<u8>> {
     let shared = Document { known_hosts: Vec::new(), history: Vec::new(), ..doc.clone() };
-    let mut file =
-        ExportFile { format: "postern-export".into(), version: 1, kdf: None, payload: None, document: None };
+    let mut file = ExportFile { format: "postern-export".into(), version: 1, kdf: None, payload: None, document: None };
     if let Some(password) = password {
         if password.chars().count() < crate::vault::MIN_PASSWORD {
             return Err(Error::invalid(format!("Use at least {} characters.", crate::vault::MIN_PASSWORD)));

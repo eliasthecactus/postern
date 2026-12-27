@@ -1,0 +1,447 @@
+import {
+  ArrowUpCircle,
+  ChevronRight,
+  ClipboardList,
+  Copy,
+  CopyPlus,
+  ExternalLink,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  FolderTree,
+  KeyRound,
+  Lock,
+  PanelLeftClose,
+  PanelRight,
+  Pencil,
+  Play,
+  Plus,
+  Power,
+  Search,
+  Settings,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { call } from "../lib/bridge";
+import { keyHint } from "../lib/keys";
+import { targetOf } from "../lib/model";
+import {
+  attempt,
+  copyLogin,
+  copyText,
+  createNode,
+  currentFolder,
+  edit,
+  getStore,
+  lock,
+  open,
+  patchSettings,
+  removeNodes,
+  saveItem,
+  setStore,
+  toast,
+  ui,
+  useStore,
+  useUi,
+} from "../lib/store";
+import { descendants, orderAt, type Row, visibleRows } from "../lib/tree";
+import type { Node } from "../lib/types";
+import { useUpdate } from "../lib/update";
+import { startDrag, under } from "../ui/drag";
+import { Arch, Button, type Glow, IconButton } from "../ui/kit";
+import { type MenuItem, openMenu } from "../ui/menu";
+
+const inPane = (tag: string) => !["INPUT", "TEXTAREA"].includes(tag);
+
+export function openAll(nodes: Node[]) {
+  for (const node of nodes) open(node);
+}
+
+export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
+  const many = selected.length > 1;
+  const inside =
+    node.kind === "folder"
+      ? descendants(getStore().doc?.nodes ?? [], node.id).filter((n) => n.kind === "connection")
+      : [];
+  const hosts = many ? selected.filter((n) => n.kind === "connection") : inside;
+  const ssh = node.protocol === "ssh";
+  if (many) {
+    return [
+      {
+        label: `Connect to ${hosts.length}`,
+        icon: <Play size={14} />,
+        disabled: !hosts.length,
+        run: () => openAll(hosts),
+      },
+      {
+        label: "Delete…",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        run: () => void removeNodes(selected.map((n) => n.id)),
+      },
+    ];
+  }
+  if (node.kind === "folder") {
+    return [
+      {
+        label: `Connect to all (${inside.length})`,
+        icon: <Play size={14} />,
+        disabled: !inside.length,
+        run: () => openAll(inside),
+      },
+      null,
+      { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection", node.id) },
+      { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder", node.id) },
+      null,
+      { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
+      { label: "Delete…", icon: <Trash2 size={14} />, danger: true, run: () => void removeNodes([node.id]) },
+    ];
+  }
+  const external = node.protocol === "web" || node.protocol === "app" || node.rdp.external;
+  return [
+    {
+      label: external ? "Open" : "Connect",
+      icon: external ? <ExternalLink size={14} /> : <Play size={14} />,
+      run: () => open(node),
+    },
+    ssh && { label: "Browse files", icon: <FolderTree size={14} />, run: () => open(node, { view: "sftp" }) },
+    ssh && node.ssh.forwards.length > 0 && { label: "Open tunnels only", run: () => open(node, { view: "tunnel" }) },
+    !external &&
+      getStore().active !== null && {
+        label: "Open in a split",
+        icon: <PanelRight size={14} />,
+        run: () => open(node, { side: "right" }),
+      },
+    null,
+    { label: "Copy password", icon: <KeyRound size={14} />, run: () => void copyLogin(node.id, "password") },
+    { label: "Copy user name", run: () => void copyLogin(node.id, "username") },
+    { label: "Copy one-time code", run: () => void copyLogin(node.id, "totp") },
+    !!targetOf(node) && { label: "Copy address", icon: <Copy size={14} />, run: () => void copyText(targetOf(node)) },
+    !!node.mac && {
+      label: "Wake up",
+      icon: <Power size={14} />,
+      run: async () => {
+        if (await attempt(async () => (await call("net.wake", { id: node.id }), true)))
+          toast("Wake-on-LAN packet sent.", "ok");
+      },
+    },
+    null,
+    {
+      label: node.favorite ? "Remove from favourites" : "Add to favourites",
+      icon: <Star size={14} />,
+      run: () => void attempt(() => saveItem("nodes", { ...node, favorite: !node.favorite })),
+    },
+    {
+      label: "Duplicate",
+      icon: <CopyPlus size={14} />,
+      run: () => void attempt(() => call("node.duplicate", { id: node.id })),
+    },
+    { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
+    { label: "Delete…", icon: <Trash2 size={14} />, danger: true, run: () => void removeNodes([node.id]) },
+  ];
+}
+
+type Drop = { id: string | null; where: "before" | "after" | "in" };
+
+export function Sidebar() {
+  const doc = useStore((s) => s.doc);
+  const filter = useStore((s) => s.filter);
+  const selection = useStore((s) => s.selection);
+  const views = useStore((s) => s.views);
+  const reach = useStore((s) => s.reach);
+  const settings = useUi();
+  const update = useUpdate((s) => s.found);
+  const [drop, setDrop] = useState<Drop | null>(null);
+  const tree = useRef<HTMLDivElement>(null);
+  const nodes = doc?.nodes ?? [];
+  const collapsed = useMemo(() => new Set(settings.collapsed), [settings.collapsed]);
+  const rows = useMemo(() => visibleRows(nodes, collapsed, filter), [nodes, collapsed, filter]);
+
+  // The brightest state of all sessions that belong to a connection.
+  const glow = useMemo(() => {
+    const map = new Map<string, Glow>();
+    for (const v of Object.values(views)) {
+      if (!v.nodeId) continue;
+      if (v.state === "connected") map.set(v.nodeId, "lit");
+      else if (v.state === "connecting" && map.get(v.nodeId) !== "lit") map.set(v.nodeId, "busy");
+    }
+    return map;
+  }, [views]);
+
+  const toggle = (id: string) => {
+    const list = ui().collapsed;
+    void patchSettings({ ui: { collapsed: list.includes(id) ? list.filter((x) => x !== id) : [...list, id] } });
+  };
+  const select = (id: string, e?: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
+    const last = selection.at(-1);
+    if (e?.shiftKey && last) {
+      const [a, b] = [rows.findIndex((r) => r.node.id === last), rows.findIndex((r) => r.node.id === id)].sort(
+        (x, y) => x - y,
+      );
+      const range = rows
+        .slice(Math.max(0, a), b + 1)
+        .map((r) => r.node.id)
+        .filter((x) => x !== last);
+      setStore({ selection: [...range, last] });
+    } else if (e?.metaKey || e?.ctrlKey) {
+      setStore({ selection: selection.includes(id) ? selection.filter((x) => x !== id) : [...selection, id] });
+    } else setStore({ selection: [id] });
+  };
+  const act = (row: Row) => (row.node.kind === "folder" ? toggle(row.node.id) : open(row.node));
+
+  const drag = (e: React.PointerEvent, row: Row) => {
+    if (filter) return;
+    const moving = new Set(selection.includes(row.node.id) ? selection : [row.node.id]);
+    const blocked = new Set([...moving].flatMap((id) => [id, ...descendants(nodes, id).map((n) => n.id)]));
+    let current: Drop | null = null;
+    startDrag(e, {
+      label: moving.size > 1 ? `${moving.size} entries` : row.node.name,
+      onMove(x, y) {
+        const target = under(x, y, "node");
+        const node = nodes.find((n) => n.id === target?.dataset.node);
+        if (!target || !node) current = under(x, y, "tree") ? { id: null, where: "in" } : null;
+        else if (blocked.has(node.id)) current = null;
+        else {
+          const box = target.getBoundingClientRect();
+          const part = (y - box.top) / box.height;
+          const into = node.kind === "folder" && part > 0.25 && (part < 0.75 || !collapsed.has(node.id));
+          current = { id: node.id, where: into ? "in" : part < 0.5 ? "before" : "after" };
+        }
+        setDrop(current);
+      },
+      onDrop() {
+        if (!current) return;
+        const target = nodes.find((n) => n.id === current?.id);
+        const parent = current.where === "in" ? current.id : (target?.parent ?? null);
+        const order = orderAt(
+          nodes,
+          parent,
+          current.where === "in" ? null : current.id,
+          current.where === "after",
+          moving,
+        );
+        void attempt(() => call("node.move", { ids: [...moving], parent, order }));
+      },
+      onEnd: () => setDrop(null),
+    });
+  };
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const at = rows.findIndex((r) => r.node.id === selection.at(-1));
+    const row = rows[at];
+    const go = (i: number) => {
+      const next = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (!next) return;
+      select(next.node.id);
+      tree.current?.querySelector(`[data-node="${next.node.id}"]`)?.scrollIntoView({ block: "nearest" });
+    };
+    if (e.key === "ArrowDown") go(at + 1);
+    else if (e.key === "ArrowUp") go(at < 0 ? rows.length - 1 : at - 1);
+    else if (e.key === "ArrowRight" && row?.node.kind === "folder") row.open ? go(at + 1) : toggle(row.node.id);
+    else if (e.key === "ArrowLeft" && row)
+      row.open ? toggle(row.node.id) : go(rows.findIndex((r) => r.node.id === row.node.parent));
+    else if (e.key === "Enter" && row) act(row);
+    else if (e.key === "F2" && row) edit(row.node);
+    else if ((e.key === "Delete" || e.key === "Backspace") && selection.length) void removeNodes(selection);
+    else return;
+    e.preventDefault();
+  };
+
+  return (
+    <aside className="sidebar">
+      <div className="top" data-tauri-drag-region>
+        <div className="brand">
+          <img src="/logo.svg" alt="" />
+          Postern
+        </div>
+        <span className="grow" data-tauri-drag-region />
+        <IconButton label="New connection" onClick={() => createNode("connection", currentFolder())}>
+          <Plus size={16} />
+        </IconButton>
+        <IconButton label="New folder" onClick={() => createNode("folder", currentFolder())}>
+          <FolderPlus size={15} />
+        </IconButton>
+        <IconButton
+          label={`Hide sidebar (${keyHint("B")})`}
+          onClick={() => patchSettings({ ui: { sidebarHidden: true } })}
+        >
+          <PanelLeftClose size={15} />
+        </IconButton>
+      </div>
+      <div className="search">
+        <Search size={14} />
+        <input
+          className="input"
+          aria-label="Filter connections"
+          placeholder="Filter"
+          value={filter}
+          spellCheck={false}
+          onChange={(e) => setStore({ filter: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setStore({ filter: "" });
+            if (e.key === "ArrowDown") {
+              tree.current?.focus();
+              if (rows[0]) select(rows[0].node.id);
+              e.preventDefault();
+            }
+            if (e.key === "Enter") {
+              const first = rows.find((r) => r.node.kind === "connection");
+              if (first) open(first.node);
+            }
+          }}
+        />
+        {filter && (
+          <IconButton label="Clear the filter" small onClick={() => setStore({ filter: "" })}>
+            <X size={13} />
+          </IconButton>
+        )}
+      </div>
+      <div
+        ref={tree}
+        className="tree"
+        role="tree"
+        aria-label="Connections"
+        aria-multiselectable
+        tabIndex={0}
+        data-tree
+        onKeyDown={onKey}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setStore({ selection: [] });
+        }}
+        onContextMenu={(e) => {
+          if (e.target === e.currentTarget && inPane((e.target as HTMLElement).tagName)) {
+            openMenu(e, [
+              { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection") },
+              { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder") },
+              null,
+              { label: "Import…", run: () => setStore({ section: "transfer" }) },
+            ]);
+          }
+        }}
+      >
+        {rows.map((row) => {
+          const { node, depth } = row;
+          const hint = drop?.id === node.id ? `drop-${drop.where}` : "";
+          const ping = reach[node.id];
+          return (
+            <div
+              key={node.id}
+              data-node={node.id}
+              role="treeitem"
+              aria-level={depth + 1}
+              aria-selected={selection.includes(node.id)}
+              aria-expanded={node.kind === "folder" ? row.open : undefined}
+              tabIndex={-1}
+              className={`tree-row ${selection.includes(node.id) ? "selected" : ""} ${hint}`}
+              style={{ "--depth": depth } as React.CSSProperties}
+              title={node.kind === "folder" ? node.name : `${node.name}\n${targetOf(node)}`}
+              onClick={(e) => {
+                select(node.id, e);
+                tree.current?.focus();
+                if (node.kind === "folder" && !e.metaKey && !e.ctrlKey && !e.shiftKey) toggle(node.id);
+              }}
+              onDoubleClick={() => {
+                if (node.kind === "connection") open(node);
+              }}
+              onPointerDown={(e) => drag(e, row)}
+              onContextMenu={(e) => {
+                const inside = selection.includes(node.id);
+                if (!inside) select(node.id);
+                openMenu(e, nodeMenu(node, inside ? nodes.filter((n) => selection.includes(n.id)) : [node]));
+              }}
+            >
+              {node.kind === "folder" ? (
+                <>
+                  <ChevronRight size={14} className={`chevron ${row.open ? "open" : ""}`} />
+                  <span className="folder" style={{ color: node.color ?? undefined }}>
+                    {row.open ? <FolderOpen size={15} /> : <Folder size={15} />}
+                  </span>
+                </>
+              ) : (
+                <Arch node={node} glow={glow.get(node.id)} />
+              )}
+              <span className="name ellipsis">{node.name}</span>
+              {node.favorite && <Star size={11} className="star" fill="currentColor" />}
+              {node.kind === "connection" && (
+                <span className="detail ellipsis">{targetOf(node) === node.name ? "" : targetOf(node)}</span>
+              )}
+              {ping !== undefined && (
+                <span
+                  className={`dot ${ping === null ? "down" : "up"}`}
+                  title={ping === null ? "No answer" : `Answers in ${ping} ms`}
+                />
+              )}
+            </div>
+          );
+        })}
+        {doc && !nodes.length && (
+          <div className="empty">
+            Nothing here yet. Add a connection, or bring them over from another tool.
+            <Button tone="primary" onClick={() => createNode("connection")}>
+              <Plus size={14} />
+              New connection
+            </Button>
+            <Button onClick={() => setStore({ section: "transfer" })}>Import…</Button>
+          </div>
+        )}
+        {nodes.length > 0 && !rows.length && <div className="empty">Nothing matches “{filter}”.</div>}
+      </div>
+      {update && (
+        <button type="button" className="update-pill" onClick={() => setStore({ section: "updates" })}>
+          <ArrowUpCircle size={16} />
+          <span className="grow">Version {update.version} is ready</span>
+        </button>
+      )}
+      <div className="foot">
+        <IconButton label="Credentials" onClick={() => setStore({ section: "credentials" })}>
+          <KeyRound size={15} />
+        </IconButton>
+        <IconButton label="Snippets" onClick={() => setStore({ section: "snippets" })}>
+          <ClipboardList size={15} />
+        </IconButton>
+        <span className="grow" />
+        <IconButton label={`Lock (${keyHint("L")})`} onClick={() => void lock()}>
+          <Lock size={15} />
+        </IconButton>
+        <IconButton label={`Settings (${keyHint(",")})`} onClick={() => setStore({ section: "appearance" })}>
+          <Settings size={15} />
+        </IconButton>
+      </div>
+      <Grip />
+    </aside>
+  );
+}
+
+function Grip() {
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    if (!dragging) return;
+    const root = document.documentElement;
+    const width = (e: PointerEvent) => Math.max(200, Math.min(480, e.clientX));
+    const move = (e: PointerEvent) => root.style.setProperty("--side", `${width(e)}px`);
+    const up = (e: PointerEvent) => {
+      setDragging(false);
+      void patchSettings({ ui: { sidebarWidth: width(e) } });
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    return () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+    };
+  }, [dragging]);
+  return (
+    <div
+      className="grip"
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+    />
+  );
+}

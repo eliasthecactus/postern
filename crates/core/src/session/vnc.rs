@@ -44,8 +44,8 @@ fn vnc_response(password: &str, challenge: &[u8; 16]) -> [u8; 16] {
     }
     let cipher = des::Des::new(&key.into());
     let mut out = *challenge;
-    for block in out.chunks_exact_mut(8) {
-        cipher.encrypt_block(block.try_into().expect("chunks are eight bytes"));
+    for block in out.as_chunks_mut::<8>().0 {
+        cipher.encrypt_block(block.into());
     }
     out
 }
@@ -71,17 +71,24 @@ fn apple_response(
     let public = pad(BigUint::from(generator).modpow(&private, &modulus));
     let shared = pad(BigUint::from_bytes_be(server_key).modpow(&private, &modulus));
     let mut credentials = padding;
-    for (slot, text) in credentials.chunks_exact_mut(64).zip([login.0, login.1]) {
+    for (slot, text) in credentials.as_chunks_mut::<64>().0.iter_mut().zip([login.0, login.1]) {
         let bytes = &text.as_bytes()[..text.len().min(63)];
         slot[..bytes.len()].copy_from_slice(bytes);
         slot[bytes.len()] = 0;
     }
     let key: [u8; 16] = Md5::digest(&shared).into();
     let cipher = aes::Aes128::new(&key.into());
-    for block in credentials.chunks_exact_mut(16) {
-        cipher.encrypt_block(block.try_into().expect("chunks are sixteen bytes"));
+    for block in credentials.as_chunks_mut::<16>().0 {
+        cipher.encrypt_block(block.into());
     }
     [credentials.to_vec(), public].concat()
+}
+
+/// The RFB messages for pressing and releasing the key of one character.
+pub(super) fn key_press(c: char) -> Vec<u8> {
+    // X11 key symbols: Latin-1 as it is, everything else in the Unicode range.
+    let symbol = if u32::from(c) < 0x100 { u32::from(c) } else { 0x0100_0000 + u32::from(c) };
+    [1, 0].into_iter().flat_map(|down| [4, down, 0, 0].into_iter().chain(symbol.to_be_bytes())).collect()
 }
 
 struct Rfb<'a> {
@@ -323,14 +330,16 @@ mod tests {
     fn apple_login_decrypts_on_the_server_side() {
         use aes::cipher::BlockCipherDecrypt;
         // A small safe prime is enough to check the arithmetic. Real servers send 1024 bits or more.
-        let prime = hex("ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a63a3620ffffffffffffffff");
+        let prime = hex(
+            "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a63a3620ffffffffffffffff",
+        );
         let modulus = BigUint::from_bytes_be(&prime);
         let server_private = BigUint::from(0x1234_5678_9abc_def1u64);
         let mut server_key = BigUint::from(2u8).modpow(&server_private, &modulus).to_bytes_be();
         while server_key.len() < prime.len() {
             server_key.insert(0, 0);
         }
-        let sent = apple_response(2, &prime, &server_key, ("elias", "geheim"), &[7; 64], [9; 128]);
+        let sent = apple_response(2, &prime, &server_key, ("alice", "secret"), &[7; 64], [9; 128]);
         let (credentials, client_key) = sent.split_at(128);
         let mut shared = BigUint::from_bytes_be(client_key).modpow(&server_private, &modulus).to_bytes_be();
         while shared.len() < prime.len() {
@@ -339,10 +348,10 @@ mod tests {
         let key: [u8; 16] = Md5::digest(&shared).into();
         let cipher = aes::Aes128::new(&key.into());
         let mut plain = credentials.to_vec();
-        for block in plain.chunks_exact_mut(16) {
-            cipher.decrypt_block(block.try_into().unwrap());
+        for block in plain.as_chunks_mut::<16>().0 {
+            cipher.decrypt_block(block.into());
         }
-        assert!(plain.starts_with(b"elias\0") && plain[64..].starts_with(b"geheim\0"));
+        assert!(plain.starts_with(b"alice\0") && plain[64..].starts_with(b"secret\0"));
     }
 
     fn hex(text: &str) -> Vec<u8> {

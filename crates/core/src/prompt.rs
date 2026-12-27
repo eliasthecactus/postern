@@ -40,9 +40,17 @@ impl Field {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Prompt {
-    Fields { title: String, message: String, fields: Vec<Field> },
+    Fields {
+        title: String,
+        message: String,
+        fields: Vec<Field>,
+    },
     /// A yes or no question about something that will run on this computer.
-    Confirm { title: String, message: String, detail: String },
+    Confirm {
+        title: String,
+        message: String,
+        detail: String,
+    },
     /// First contact with a server, or a known server that shows a different key.
     Identity {
         scheme: String,

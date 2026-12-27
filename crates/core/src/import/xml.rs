@@ -35,10 +35,7 @@ pub fn parse(text: &str) -> Result<Element> {
     let mut reader = Reader::from_str(text);
     let mut stack = vec![Element::default()];
     let open = |start: &quick_xml::events::BytesStart<'_>| -> Result<Element> {
-        let mut element = Element {
-            name: start.local_name().as_ref().to_owned(),
-            ..Element::default()
-        };
+        let mut element = Element { name: start.local_name().as_ref().to_owned(), ..Element::default() };
         for attribute in start.attributes() {
             let attribute = attribute.map_err(|e| bad(e.to_string()))?;
             let value = quick_xml::escape::unescape(&attribute.value).map_err(|e| bad(e.to_string()))?.into_owned();

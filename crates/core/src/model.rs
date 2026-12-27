@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::secret::Secret;
+use crate::{
+    error::{Error, Result},
+    secret::Secret,
+};
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -92,6 +95,18 @@ pub struct Node {
 impl Node {
     pub fn port_or_default(&self) -> u16 {
         self.port.or(self.protocol.default_port()).unwrap_or(0)
+    }
+
+    /// The page of a web connection. Only http and https, so a vault cannot open files or other programs.
+    pub fn web_address(&self) -> Result<url::Url> {
+        let text = if self.web.url.trim().is_empty() { self.host.trim() } else { self.web.url.trim() };
+        let text = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
+        let url = url::Url::parse(&text).map_err(|_| Error::invalid("Enter a web address for this connection."))?;
+        if matches!(url.scheme(), "http" | "https") && url.host().is_some() {
+            Ok(url)
+        } else {
+            Err(Error::invalid("Only http and https addresses can be opened."))
+        }
     }
 }
 

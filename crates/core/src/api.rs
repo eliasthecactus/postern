@@ -54,6 +54,10 @@ impl Core {
                 }
                 done
             }
+            "session.typePassword" => {
+                self.type_password(&p.text("id")?).await?;
+                done
+            }
             "session.input" => {
                 self.require_unlocked()?;
                 self.session(&p.text("id")?)?.send(Input::Json(p.0["events"].clone())).await?;
@@ -61,17 +65,16 @@ impl Core {
             }
             "forward.start" => {
                 let session = self.session(&p.text("id")?)?;
-                forward::start(self, &session, &p.get::<Forward>("forward")?).await;
+                forward::start(&session, &p.get::<Forward>("forward")?).await;
                 done
             }
+            "node.copy" => self.copy_login(&p.text("id")?, &p.text("field")?).await,
             "launch" => {
                 let node = self.node(&p.text("id")?)?;
                 self.launch(&node).await?;
                 done
             }
-            "provider.test" => {
-                Ok(self.pam_client(&p.text("id")?)?.test(&self.prompter).await?.into())
-            }
+            "provider.test" => Ok(self.pam_client(&p.text("id")?)?.test(&self.prompter).await?.into()),
             "provider.search" => {
                 let client = self.pam_client(&p.text("id")?)?;
                 Ok(json!(client.search(&p.text("query")?, &self.prompter).await?))
@@ -162,10 +165,20 @@ impl Core {
             }
             "node.duplicate" => self.duplicate(&p.text("id")?),
             "history.clear" => {
-                self.mutate(|doc| { doc.history.clear(); Ok(()) })?;
+                self.mutate(|doc| {
+                    doc.history.clear();
+                    Ok(())
+                })?;
                 done
             }
 
+            // `share` asks for text to hand to a server unprompted, so a password copied from the vault is held back.
+            "clipboard.read" if p.0["share"] == true => Ok(self.clipboard.read_to_share().into()),
+            "clipboard.read" => Ok(self.clipboard.read().into()),
+            "clipboard.write" => {
+                self.clipboard.write(&p.text("text")?)?;
+                done
+            }
             "secret.reveal" => Ok(self.secret_at(p)?.expose().into()),
             "secret.copy" => Ok(json!({ "clearsIn": self.copy_secret(&self.secret_at(p)?)? })),
             "secret.totp" => {
@@ -173,6 +186,17 @@ impl Core {
                 Ok(json!({ "code": totp.now(), "secondsLeft": totp.seconds_left() }))
             }
             "key.generate" => self.generate_key(&p.text("name")?, &p.text("username")?, &p.text("algorithm")?),
+            "key.read" => {
+                let path: PathBuf = p.get("path")?;
+                if std::fs::metadata(&path)?.len() > 64 * 1024 {
+                    return Err(Error::invalid("That file is too large for a private key."));
+                }
+                let text = std::fs::read_to_string(&path).map_err(|_| Error::invalid("That is not a private key."))?;
+                if !text.contains("PRIVATE KEY") && !text.starts_with("PuTTY-User-Key-File") {
+                    return Err(Error::invalid("That is not a private key."));
+                }
+                Ok(text.into())
+            }
             "key.public" => Ok(self.public_key(&p.text("credentialId")?)?.into()),
             "serial.ports" => serial::ports(),
 
@@ -296,7 +320,10 @@ impl Core {
         let copy = Node { id: new_id(), updated_at: now(), ..self.node(id)? };
         let copy = Node { name: format!("{} copy", copy.name), order: copy.order + 1e-5, favorite: false, ..copy };
         let new = copy.id.clone();
-        self.mutate(|doc| { doc.nodes.push(copy); Ok(()) })?;
+        self.mutate(|doc| {
+            doc.nodes.push(copy);
+            Ok(())
+        })?;
         Ok(new.into())
     }
 
@@ -316,6 +343,32 @@ impl Core {
             let secret = value[secret::MARKER].as_str().filter(|s| !s.is_empty());
             secret.map(Secret::from).ok_or_else(|| Error::NotFound("A stored secret".into()))
         })
+    }
+
+    fn copy_secret(&self, value: &Secret) -> Result<u32> {
+        let seconds = self.settings().clipboard_clear_seconds;
+        self.clipboard.write_secret(value.expose().to_owned().into(), seconds)?;
+        Ok(seconds)
+    }
+
+    /// Copies part of the login a connection would use, wherever it is stored.
+    async fn copy_login(self: &Arc<Self>, id: &str, field: &str) -> Result<Value> {
+        let resolved = self.resolve_login(&self.node(id)?, None).await?;
+        let login = resolved.login;
+        let value = match field {
+            "username" => {
+                self.clipboard.write(&login.username)?;
+                return Ok(json!({ "clearsIn": 0 }));
+            }
+            "password" => login.password,
+            "totp" if login.totp.is_empty() => login.totp,
+            "totp" => Secret::from(Totp::parse(login.totp.expose())?.now()),
+            _ => return Err(Error::invalid("Unknown field.")),
+        };
+        if value.is_empty() {
+            return Err(Error::NotFound(format!("A stored {}", if field == "totp" { "one-time code" } else { field })));
+        }
+        Ok(json!({ "clearsIn": self.copy_secret(&value)? }))
     }
 
     // SSH keys
@@ -341,7 +394,10 @@ impl Core {
             ..Credential::default()
         };
         let id = credential.id.clone();
-        self.mutate(|doc| { doc.credentials.push(credential); Ok(()) })?;
+        self.mutate(|doc| {
+            doc.credentials.push(credential);
+            Ok(())
+        })?;
         Ok(json!({ "id": id, "publicKey": key.public_key().to_openssh().map_err(failed)? }))
     }
 
@@ -387,9 +443,9 @@ impl Core {
                 targets.push((id, node.host.clone(), node.port_or_default()));
             }
         }
-        let probes = targets.into_iter().map(|(id, host, port)| async move {
-            json!({ "id": id, "ms": net::probe(&host, port).await })
-        });
+        let probes = targets
+            .into_iter()
+            .map(|(id, host, port)| async move { json!({ "id": id, "ms": net::probe(&host, port).await }) });
         Ok(stream::iter(probes).buffer_unordered(32).collect::<Vec<_>>().await.into())
     }
 

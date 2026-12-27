@@ -136,8 +136,7 @@ pub async fn wake_on_lan(mac: &str) -> Result<()> {
     if digits.len() != 12 {
         return Err(Error::invalid("The MAC address needs twelve hexadecimal digits."));
     }
-    let address: Vec<u8> =
-        (0..6).map(|i| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).unwrap()).collect();
+    let address: Vec<u8> = (0..6).map(|i| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).unwrap()).collect();
     let mut packet = vec![0xff; 6];
     (0..16).for_each(|_| packet.extend_from_slice(&address));
     let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;

@@ -28,7 +28,8 @@ impl Totp {
                 }
             }
         }
-        totp.key = base32(&seed).filter(|k| !k.is_empty())
+        totp.key = base32(&seed)
+            .filter(|k| !k.is_empty())
             .ok_or_else(|| Error::invalid("The one-time code seed is not valid Base32."))?;
         Ok(totp)
     }
@@ -91,7 +92,8 @@ mod tests {
         assert_eq!(totp.at(59), "94287082");
         assert_eq!(totp.at(1_111_111_109), "07081804");
         assert_eq!(totp.at(20_000_000_000), "65353130");
-        let sha256 = "otpauth://totp/x?algorithm=SHA256&digits=8&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
+        let sha256 =
+            "otpauth://totp/x?algorithm=SHA256&digits=8&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
         assert_eq!(Totp::parse(sha256).unwrap().at(59), "46119246");
     }
 

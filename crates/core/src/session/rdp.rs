@@ -18,23 +18,25 @@ use ironrdp_client::{
 use ironrdp_cliprdr::{
     backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
     pdu::{
-        ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
-        FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
+        ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse,
+        FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
     },
 };
-use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
+use zeroize::Zeroizing;
 
 use super::{Input, Session};
 use crate::{
+    clipboard::Clipboard,
     error::{Error, Result},
     model::{KnownHost, Login},
     net::tls,
     prompt::Field,
-    state::{Core, set_clipboard},
+    state::Core,
 };
 
 const FRAME: u8 = 1;
@@ -44,16 +46,38 @@ const POINTER: u8 = 2;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "k", rename_all = "lowercase")]
 enum ViewInput {
-    Move { x: u16, y: u16 },
-    Button { b: usize, d: bool },
-    Wheel { v: bool, n: i16 },
-    Key { c: u16, d: bool },
+    Move {
+        x: u16,
+        y: u16,
+    },
+    Button {
+        b: usize,
+        d: bool,
+    },
+    Wheel {
+        v: bool,
+        n: i16,
+    },
+    Key {
+        c: u16,
+        d: bool,
+    },
     /// A character without a key on the server's layout.
-    Char { c: char },
+    Char {
+        c: char,
+    },
     /// The view lost focus: let go of everything that is held.
     Release,
-    Sync { scroll: bool, num: bool, caps: bool },
-    Resize { w: u16, h: u16, scale: u32 },
+    Sync {
+        scroll: bool,
+        num: bool,
+        caps: bool,
+    },
+    Resize {
+        w: u16,
+        h: u16,
+        scale: u32,
+    },
     /// The local clipboard may have changed.
     Clipboard,
 }
@@ -144,7 +168,12 @@ async fn connect(
     let bad = |e: anyhow::Error| Error::invalid(format!("These RDP settings do not work: {e}"));
 
     let pinned: HashSet<String> = core.read(|doc| {
-        Ok(doc.known_hosts.iter().filter(|k| k.scheme == "rdp").map(|k| format!("{}|{}", k.host, k.fingerprint)).collect())
+        Ok(doc
+            .known_hosts
+            .iter()
+            .filter(|k| k.scheme == "rdp")
+            .map(|k| format!("{}|{}", k.host, k.fingerprint))
+            .collect())
     })?;
     let (check_accepted, check_refused, default_port) = (accepted.clone(), refused.clone(), node.port_or_default());
     // Called only for certificates the operating system does not already trust.
@@ -200,7 +229,8 @@ async fn connect(
             Some(core.resolve_credential(&options.gateway.credential_id, Some(&session.id)).await?.login)
         };
         let via = other.as_ref().unwrap_or(login);
-        let user = if via.domain.is_empty() { via.username.clone() } else { format!("{}\\{}", via.domain, via.username) };
+        let user =
+            if via.domain.is_empty() { via.username.clone() } else { format!("{}\\{}", via.domain, via.username) };
         builder = builder
             .with_transport(TransportKind::Gateway { endpoint, prefer_direct: options.gateway.prefer_direct })
             .with_gateway_username(user)
@@ -209,21 +239,23 @@ async fn connect(
 
     let (tx, mut events) = output_channel(64);
     let config = builder.build().map_err(bad)?;
-    let remote_clipboard = Arc::new(ClipboardShare::default());
+    let remote_clipboard = ClipboardShare::new(core.clipboard.clone());
     let client = RdpClient::new(config, tx).with_auto_reconnect(5).with_desktop_updates();
     let input = client.input_sender();
     let client = if options.clipboard {
-        client.with_cliprdr_backend_factory(Box::new(Factory { input: input.clone(), shared: remote_clipboard.clone() }))
+        client
+            .with_cliprdr_backend_factory(Box::new(Factory { input: input.clone(), shared: remote_clipboard.clone() }))
     } else {
         client
     };
     // The client future is not `Send`, so it gets a thread with a small runtime of its own.
-    let thread = std::thread::Builder::new().name("rdp".into()).spawn(move || {
-        match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime.block_on(client.run()),
-            Err(e) => tracing::error!("no runtime for RDP: {e}"),
-        }
-    });
+    let thread =
+        std::thread::Builder::new().name("rdp".into()).spawn(
+            move || match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime.block_on(client.run()),
+                Err(e) => tracing::error!("no runtime for RDP: {e}"),
+            },
+        );
     thread.map_err(|e| Error::Internal(e.to_string()))?;
     let _close = CloseOnDrop(input.clone());
 
@@ -236,7 +268,8 @@ async fn connect(
                     let events = value.as_array().cloned().unwrap_or_else(|| vec![value]);
                     for event in events {
                         if let Ok(event) = serde_json::from_value::<ViewInput>(event) {
-                            handle_input(event, &mut keys, &input, options.dynamic_size, options.clipboard);
+                            let share = options.clipboard.then_some(&*remote_clipboard);
+                            handle_input(event, &mut keys, &input, options.dynamic_size, share);
                         }
                     }
                 }
@@ -346,7 +379,10 @@ fn chain(error: &dyn std::error::Error) -> String {
 fn explain(error: &dyn std::error::Error) -> Error {
     let text = chain(error);
     let lower = text.to_lowercase();
-    if ["logon", "credssp", "access denied", "accessdenied", "status_", "sspi", "ntlm"].iter().any(|w| lower.contains(w)) {
+    if ["logon", "credssp", "access denied", "accessdenied", "status_", "sspi", "ntlm"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
         return Error::Auth(format!("The RDP server refused the sign-in: {text}"));
     }
     Error::Network(format!("The RDP connection failed: {text}"))
@@ -371,7 +407,13 @@ fn frame(kind: u8, x: u16, y: u16, w: u16, h: u16, pixels: &[u32]) -> Vec<u8> {
     out
 }
 
-fn handle_input(event: ViewInput, keys: &mut Database, input: &RdpInputSender, resizable: bool, clipboard: bool) {
+fn handle_input(
+    event: ViewInput,
+    keys: &mut Database,
+    input: &RdpInputSender,
+    resizable: bool,
+    clipboard: Option<&ClipboardShare>,
+) {
     let operation = match event {
         ViewInput::Move { x, y } => Operation::MouseMove(MousePosition { x, y }),
         ViewInput::Button { b, d } => match MouseButton::from_idx(b) {
@@ -410,8 +452,8 @@ fn handle_input(event: ViewInput, keys: &mut Database, input: &RdpInputSender, r
             return;
         }
         ViewInput::Clipboard => {
-            if clipboard && local_text().is_some() {
-                let _ = input.send_clipboard(ClipboardMessage::SendInitiateCopy(vec![UNICODE]));
+            if let Some(formats) = clipboard.and_then(ClipboardShare::offer) {
+                let _ = input.send_clipboard(ClipboardMessage::SendInitiateCopy(formats));
             }
             return;
         }
@@ -422,19 +464,38 @@ fn handle_input(event: ViewInput, keys: &mut Database, input: &RdpInputSender, r
     }
 }
 
-// Clipboard: text in both directions. The server learns that text exists, and gets it on paste.
+// Clipboard: text in both directions. The server may ask for the text at any time, not only on paste, so it is
+// given what was there when the user last turned to the remote desktop, and nothing that was copied since.
 
 const UNICODE: ClipboardFormat = ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT);
 const CLIPBOARD_LIMIT: usize = 16 * 1024 * 1024;
 
-fn local_text() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok().filter(|t| !t.is_empty() && t.len() < CLIPBOARD_LIMIT)
-}
-
-#[derive(Debug, Default)]
 struct ClipboardShare {
+    local: Arc<Clipboard>,
+    /// What the server may have.
+    offered: Mutex<Option<Zeroizing<String>>>,
     /// The last text taken from the server, so it is not offered straight back.
     from_server: Mutex<String>,
+}
+
+impl std::fmt::Debug for ClipboardShare {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClipboardShare")
+    }
+}
+
+impl ClipboardShare {
+    fn new(local: Arc<Clipboard>) -> Arc<Self> {
+        Arc::new(Self { local, offered: Mutex::default(), from_server: Mutex::default() })
+    }
+
+    /// Takes the text to offer. `None` if there is nothing new for the server.
+    fn offer(&self) -> Option<Vec<ClipboardFormat>> {
+        let text = self.local.read();
+        let fresh = !text.is_empty() && text.len() < CLIPBOARD_LIMIT && text != *self.from_server.lock().unwrap();
+        *self.offered.lock().unwrap() = fresh.then(|| text.into());
+        fresh.then(|| vec![UNICODE])
+    }
 }
 
 struct Factory {
@@ -462,8 +523,7 @@ impl TextClipboard {
     }
 
     fn offer(&self) {
-        let fresh = local_text().is_some_and(|t| t != *self.shared.from_server.lock().unwrap());
-        self.send(ClipboardMessage::SendInitiateCopy(if fresh { vec![UNICODE] } else { Vec::new() }));
+        self.send(ClipboardMessage::SendInitiateCopy(self.shared.offer().unwrap_or_default()));
     }
 }
 
@@ -493,9 +553,11 @@ impl CliprdrBackend for TextClipboard {
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        let text = (request.format == ClipboardFormatId::CF_UNICODETEXT).then(local_text).flatten();
-        let response = match text {
-            Some(text) => OwnedFormatDataResponse::new_unicode_string(&text.replace("\r\n", "\n").replace('\n', "\r\n")),
+        let offered = self.shared.offered.lock().unwrap().clone();
+        let response = match offered.filter(|_| request.format == ClipboardFormatId::CF_UNICODETEXT) {
+            Some(text) => {
+                OwnedFormatDataResponse::new_unicode_string(&text.replace("\r\n", "\n").replace('\n', "\r\n"))
+            }
             None => OwnedFormatDataResponse::new_error(),
         };
         self.send(ClipboardMessage::SendFormatData(response));
@@ -508,7 +570,7 @@ impl CliprdrBackend for TextClipboard {
         if let Ok(text) = response.to_unicode_string() {
             let text = text.trim_end_matches('\0').replace("\r\n", "\n");
             *self.shared.from_server.lock().unwrap() = text.clone();
-            let _ = set_clipboard(&text, false);
+            let _ = self.shared.local.write(&text);
         }
     }
 

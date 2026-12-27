@@ -88,8 +88,7 @@ pub fn seal(key: &Key, plain: &[u8], aad: &[u8]) -> Result<Sealed> {
 
 /// `None` means the key is wrong or the data was changed; the two cannot be told apart.
 pub fn open(key: &Key, sealed: &Sealed, aad: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
-    let nonce: [u8; 24] =
-        decode(&sealed.nonce)?.try_into().map_err(|_| Error::BadVault("bad nonce length".into()))?;
+    let nonce: [u8; 24] = decode(&sealed.nonce)?.try_into().map_err(|_| Error::BadVault("bad nonce length".into()))?;
     let data = decode(&sealed.data)?;
     Ok(XChaCha20Poly1305::new((&**key).into())
         .decrypt(&XNonce::from(nonce), Payload { msg: &data, aad })

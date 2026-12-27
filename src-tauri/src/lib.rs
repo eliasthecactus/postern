@@ -1,0 +1,148 @@
+//! The desktop shell. It passes calls to the engine and owns windows, menus and updates.
+
+use std::{sync::Arc, time::Duration};
+
+use postern_core::{Clipboard, Core, Error, OpenRequest, Out, model::Protocol};
+use serde_json::{Value, json};
+use tauri::{
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
+    ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
+};
+use tauri_plugin_opener::OpenerExt;
+
+type Engine = Arc<Core>;
+
+#[tauri::command]
+async fn rpc(core: State<'_, Engine>, method: String, params: Value) -> Result<Value, Error> {
+    core.call(&method, params).await
+}
+
+#[tauri::command]
+async fn session_open(
+    core: State<'_, Engine>,
+    request: OpenRequest,
+    channel: Channel<InvokeResponseBody>,
+) -> Result<String, Error> {
+    let sink = Arc::new(move |out| {
+        let _ = channel.send(match out {
+            Out::Bytes(bytes) => InvokeResponseBody::Raw(bytes),
+            Out::Event(event) => InvokeResponseBody::Json(event.to_string()),
+        });
+    });
+    Ok(core.open_session(request, sink)?.id.clone())
+}
+
+/// Keystrokes and VNC traffic travel as a raw body with the session id in a header.
+#[tauri::command]
+async fn session_send(core: State<'_, Engine>, request: Request<'_>) -> Result<(), Error> {
+    let id = request.headers().get("session").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    match request.body() {
+        InvokeBody::Raw(bytes) => core.send_bytes(id, bytes.clone()).await,
+        InvokeBody::Json(_) => Err(Error::Invalid("Session data has to be binary.".into())),
+    }
+}
+
+/// Opens a web connection in the default browser, or in a private window that has no access to the app.
+#[tauri::command]
+async fn open_web(app: AppHandle, core: State<'_, Engine>, id: String) -> Result<(), Error> {
+    let node = core.node(&id)?;
+    if node.protocol != Protocol::Web {
+        return Err(Error::Invalid("This is not a web connection.".into()));
+    }
+    let address = node.web_address()?;
+    let failed = |e: String| Error::Io(format!("The page could not be opened: {e}"));
+    if node.web.system_browser {
+        app.opener().open_url(address.as_str(), None::<&str>).map_err(|e| failed(e.to_string()))?;
+    } else {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let label = format!("web-{}", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        WebviewWindowBuilder::new(&app, label, WebviewUrl::External(address))
+            .title(format!("{} · Postern", node.name))
+            .inner_size(1200.0, 820.0)
+            .incognito(true)
+            .on_navigation(|url| matches!(url.scheme(), "http" | "https" | "about" | "blob" | "data"))
+            .build()
+            .map_err(|e| failed(e.to_string()))?;
+    }
+    core.record_start(&node, "");
+    Ok(())
+}
+
+/// The default menu closes the window on Cmd+W. Here that shortcut closes a tab, so the entry is left out.
+#[cfg(target_os = "macos")]
+fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{AboutMetadata, MenuBuilder, SubmenuBuilder};
+    let about = AboutMetadata { license: Some("MIT".into()), ..AboutMetadata::default() };
+    let application = SubmenuBuilder::new(app, "Postern")
+        .about(Some(about))
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    let window = SubmenuBuilder::new(app, "Window").minimize().maximize().fullscreen().build()?;
+    MenuBuilder::new(app).items(&[&application, &edit, &window]).build()
+}
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[]).with_filter(|l| l == "main").build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu);
+    builder
+        .setup(|app| {
+            let dir = match std::env::var_os("POSTERN_DIR") {
+                Some(dir) => dir.into(),
+                None => app.path().app_data_dir()?,
+            };
+            let handle = app.handle().clone();
+            let core = Core::new(
+                dir,
+                Arc::new(move |event, payload| {
+                    let _ = handle.emit_to("main", "core", json!({ "event": event, "payload": payload }));
+                }),
+                Clipboard::system(),
+            );
+            app.manage(core.clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    // Reads the vault file, so it stays off the async threads.
+                    let core = core.clone();
+                    let _ = tokio::task::spawn_blocking(move || core.tick()).await;
+                }
+            });
+            if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![rpc, session_open, session_send, open_web])
+        .on_window_event(|window, event| {
+            // Web connection windows must not keep the app running without its main window.
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("the window system is available");
+}

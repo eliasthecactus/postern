@@ -39,8 +39,7 @@ struct VaultFile {
 impl VaultFile {
     fn read(path: &Path) -> Result<Self> {
         let raw = fs::read(path).map_err(|e| Error::Io(format!("Cannot read {}: {e}", path.display())))?;
-        let file: VaultFile =
-            serde_json::from_slice(&raw).map_err(|_| Error::BadVault("unreadable header".into()))?;
+        let file: VaultFile = serde_json::from_slice(&raw).map_err(|_| Error::BadVault("unreadable header".into()))?;
         if file.format != FORMAT {
             return Err(Error::BadVault("unknown format".into()));
         }
@@ -107,10 +106,9 @@ impl Vault {
     pub fn unlock(path: &Path, password: &str) -> Result<Self> {
         let file = VaultFile::read(path)?;
         let kek = file.kdf.derive(password)?;
-        let plain = crypto::open(&kek, &file.key, &VaultFile::key_aad(&file.id, &file.kdf))?
-            .ok_or(Error::WrongPassword)?;
-        let key: [u8; 32] =
-            plain.as_slice().try_into().map_err(|_| Error::BadVault("bad key length".into()))?;
+        let plain =
+            crypto::open(&kek, &file.key, &VaultFile::key_aad(&file.id, &file.kdf))?.ok_or(Error::WrongPassword)?;
+        let key: [u8; 32] = plain.as_slice().try_into().map_err(|_| Error::BadVault("bad key length".into()))?;
         Self::open_file(path, file, Zeroizing::new(key))?.ok_or(Error::BadVault("contents were altered".into()))
     }
 
@@ -246,10 +244,8 @@ impl Vault {
         }
         let dir = self.backup_dir();
         fs::create_dir_all(&dir)?;
-        let mut stamps: Vec<i64> = fs::read_dir(&dir)?
-            .flatten()
-            .filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok())
-            .collect();
+        let mut stamps: Vec<i64> =
+            fs::read_dir(&dir)?.flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok()).collect();
         stamps.sort_unstable();
         if stamps.last().is_some_and(|last| now() - last < BACKUP_INTERVAL) {
             return Ok(());
@@ -293,8 +289,7 @@ mod tests {
     fn fresh() -> (tempfile::TempDir, PathBuf, Vault) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.postern");
-        let vault =
-            Vault::create_with(&path, "Test", PASSWORD, Kdf::with_cost(64, 1, 1).unwrap()).unwrap();
+        let vault = Vault::create_with(&path, "Test", PASSWORD, Kdf::with_cost(64, 1, 1).unwrap()).unwrap();
         (dir, path, vault)
     }
 
@@ -306,17 +301,29 @@ mod tests {
     #[test]
     fn saves_and_reopens() {
         let (_dir, path, mut vault) = fresh();
-        vault.mutate(|d| { d.nodes.push(node("web-01")); Ok(()) }).unwrap();
+        vault
+            .mutate(|d| {
+                d.nodes.push(node("web-01"));
+                Ok(())
+            })
+            .unwrap();
         let again = Vault::unlock(&path, PASSWORD).unwrap();
         assert_eq!(again.doc.nodes[0].name, "web-01");
-        assert!(matches!(&again.doc.nodes[0].auth, Auth::Inline { login } if login.password.expose() == "s3cr3t-value"));
+        assert!(
+            matches!(&again.doc.nodes[0].auth, Auth::Inline { login } if login.password.expose() == "s3cr3t-value")
+        );
         assert!(matches!(Vault::unlock(&path, "wrong password"), Err(Error::WrongPassword)));
     }
 
     #[test]
     fn nothing_readable_on_disk() {
         let (dir, _path, mut vault) = fresh();
-        vault.mutate(|d| { d.nodes.push(node("very-identifiable-host")); Ok(()) }).unwrap();
+        vault
+            .mutate(|d| {
+                d.nodes.push(node("very-identifiable-host"));
+                Ok(())
+            })
+            .unwrap();
         for entry in fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.path().is_file()) {
             let raw = String::from_utf8_lossy(&fs::read(entry.path()).unwrap()).into_owned();
             assert!(!raw.contains("very-identifiable-host") && !raw.contains("s3cr3t-value"));
@@ -339,8 +346,16 @@ mod tests {
     fn edits_from_two_devices_both_survive() {
         let (_dir, path, mut a) = fresh();
         let mut b = Vault::unlock(&path, PASSWORD).unwrap();
-        a.mutate(|d| { d.nodes.push(node("from-a")); Ok(()) }).unwrap();
-        b.mutate(|d| { d.nodes.push(node("from-b")); Ok(()) }).unwrap();
+        a.mutate(|d| {
+            d.nodes.push(node("from-a"));
+            Ok(())
+        })
+        .unwrap();
+        b.mutate(|d| {
+            d.nodes.push(node("from-b"));
+            Ok(())
+        })
+        .unwrap();
         assert!(a.reload_if_changed().unwrap());
         let names: Vec<_> = a.doc.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["from-a", "from-b"]);

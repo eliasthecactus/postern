@@ -123,12 +123,7 @@ impl PamClient {
             .collect())
     }
 
-    pub(super) async fn delinea_fetch(
-        &self,
-        id: &str,
-        prompter: &Prompter,
-        session: Option<&str>,
-    ) -> Result<Resolved> {
+    pub(super) async fn delinea_fetch(&self, id: &str, prompter: &Prompter, session: Option<&str>) -> Result<Resolved> {
         // The id becomes part of the path, so only the numeric form is accepted.
         let id: u64 = id.trim().parse().map_err(|_| Error::invalid("Secret Server ids are numbers."))?;
         let token = self.delinea_token(prompter).await?;

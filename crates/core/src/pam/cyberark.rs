@@ -29,11 +29,8 @@ impl PamClient {
         };
         let (username, password, otp) = self.sign_in_password(prompter, self.provider.ask_otp).await?;
         // RADIUS deployments take the code appended to the password after a comma.
-        let password = if otp.is_empty() {
-            password.expose().to_owned()
-        } else {
-            format!("{},{}", password.expose(), otp.trim())
-        };
+        let password =
+            if otp.is_empty() { password.expose().to_owned() } else { format!("{},{}", password.expose(), otp.trim()) };
         let request = self
             .http
             .post(format!("{}/API/auth/{method}/Logon/", self.pvwa()?))

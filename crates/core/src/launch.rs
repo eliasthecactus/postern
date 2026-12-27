@@ -42,7 +42,7 @@ impl Core {
                 }
                 self.confirm_program(program, &node.app.args, None).await?;
                 let login = self.resolve_login(node, None).await?.login;
-                let args: Vec<String> = node.app.args.iter().map(|a| fill(a, node, &login)).collect();
+                let args = node.app.args.iter().map(|a| fill(a, node, &login)).collect::<Result<Vec<_>>>()?;
                 spawn(program, &args)?;
                 self.record_start(node, &login.username);
                 Ok(())
@@ -78,13 +78,18 @@ impl Core {
 }
 
 /// There is deliberately no `{password}`: other users can read command lines.
-fn fill(argument: &str, node: &Node, login: &Login) -> String {
-    argument
+fn fill(argument: &str, node: &Node, login: &Login) -> Result<String> {
+    let filled = argument
         .replace("{host}", &node.host)
         .replace("{port}", &node.port.map(|p| p.to_string()).unwrap_or_default())
         .replace("{username}", &login.username)
         .replace("{domain}", &login.domain)
-        .replace("{name}", &node.name)
+        .replace("{name}", &node.name);
+    // The command was agreed to with its placeholders. A host called "--config=..." must not change its meaning.
+    if filled.starts_with('-') && !argument.starts_with('-') {
+        return Err(Error::invalid(format!("{filled:?} would be read as an option by the program.")));
+    }
+    Ok(filled)
 }
 
 fn spawn(program: &str, args: &[String]) -> Result<()> {
@@ -112,7 +117,8 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
 fn rdp_file(node: &Node, login: &Login) -> String {
     // A line break in a value could add settings of its own.
     let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
-    let user = if login.domain.is_empty() { login.username.clone() } else { format!("{}\\{}", login.domain, login.username) };
+    let user =
+        if login.domain.is_empty() { login.username.clone() } else { format!("{}\\{}", login.domain, login.username) };
     let mut lines = vec![
         format!("full address:s:{}:{}", clean(&node.host), node.port_or_default()),
         format!("username:s:{}", clean(&user)),

@@ -15,12 +15,13 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::{
+    clipboard::Clipboard,
     error::{Error, Result},
     events::Emit,
     model::*,
     pam::{Lease, PamClient},
     prompt::{Field, Prompt, Prompter},
-    secret::{self, Secret},
+    secret,
     session::{Session, ssh::SshConn},
     vault::{Vault, write_atomic},
 };
@@ -64,6 +65,7 @@ impl Default for Settings {
 pub struct Core {
     pub emit: Emit,
     pub prompter: Prompter,
+    pub clipboard: Arc<Clipboard>,
     config_dir: PathBuf,
     vault: RwLock<Option<Vault>>,
     settings: Mutex<Settings>,
@@ -82,7 +84,7 @@ pub struct Resolved {
 }
 
 impl Core {
-    pub fn new(config_dir: PathBuf, emit: Emit) -> Arc<Self> {
+    pub fn new(config_dir: PathBuf, emit: Emit, clipboard: Arc<Clipboard>) -> Arc<Self> {
         let settings = std::fs::read(config_dir.join("settings.json"))
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok())
@@ -90,6 +92,7 @@ impl Core {
         Arc::new(Self {
             prompter: Prompter::new(emit.clone()),
             emit,
+            clipboard,
             config_dir,
             vault: RwLock::default(),
             settings: Mutex::new(settings),
@@ -442,7 +445,11 @@ impl Core {
             node_id: node.id.clone(),
             name: node.name.clone(),
             protocol: node.protocol,
-            target: if node.host.is_empty() { String::new() } else { format!("{}:{}", node.host, node.port_or_default()) },
+            target: if node.host.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}", node.host, node.port_or_default())
+            },
             username: username.to_owned(),
             started_at: now(),
             ended_at: None,
@@ -466,51 +473,6 @@ impl Core {
             Ok(())
         });
     }
-
-    // Clipboard
-
-    /// Puts a secret on the system clipboard and takes it off again if it is still there.
-    pub fn copy_secret(self: &Arc<Self>, value: &Secret) -> Result<u32> {
-        let text = Zeroizing::new(value.expose().to_owned());
-        set_clipboard(&text, true)?;
-        let seconds = self.settings().clipboard_clear_seconds;
-        if seconds > 0 {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(u64::from(seconds)));
-                if let Ok(mut clipboard) = arboard::Clipboard::new()
-                    && clipboard.get_text().is_ok_and(|now| now == *text)
-                {
-                    let _ = clipboard.clear();
-                }
-            });
-        }
-        Ok(seconds)
-    }
-}
-
-/// `concealed` keeps the text out of clipboard history tools that honour the platform's marker.
-pub fn set_clipboard(text: &str, concealed: bool) -> Result<()> {
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| Error::Io(format!("The clipboard is not available: {e}")))?;
-    let mut set = clipboard.set();
-    if concealed {
-        #[cfg(target_os = "macos")]
-        {
-            use arboard::SetExtApple;
-            set = set.exclude_from_history();
-        }
-        #[cfg(windows)]
-        {
-            use arboard::SetExtWindows;
-            set = set.exclude_from_history().exclude_from_cloud().exclude_from_monitoring();
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            use arboard::SetExtLinux;
-            set = set.exclude_from_history();
-        }
-    }
-    set.text(text.to_owned()).map_err(|e| Error::Io(format!("The clipboard is not available: {e}")))
 }
 
 fn keychain_set(id: &str, key: &[u8; 32]) -> Result<()> {

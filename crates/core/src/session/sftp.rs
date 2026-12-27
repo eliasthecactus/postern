@@ -244,25 +244,22 @@ pub fn transfer(core: &Arc<Core>, session: Arc<Session>, upload: bool, sources: 
 async fn get_all(session: &Session, sources: &[String], target: &Path, progress: &mut Progress<'_>) -> Result<()> {
     let sftp = channel(session).await?;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    let mut queue: Vec<(String, PathBuf)> = Vec::new();
+    let mut queue: Vec<(String, PathBuf, bool)> = Vec::new();
     for source in sources {
         let name = safe_name(source.trim_end_matches('/').rsplit('/').next().unwrap_or_default())?;
-        queue.push((source.clone(), target.join(name)));
+        queue.push((source.clone(), target.join(name), true));
     }
-    let top = queue.len();
-    let mut visited = 0;
-    while let Some((remote, local)) = queue.pop() {
-        visited += 1;
+    while let Some((remote, local, picked)) = queue.pop() {
         // What the user picked may be a link. Links found inside folders are skipped, they can loop.
         let meta = sftp.symlink_metadata(remote.as_str()).await?;
-        let meta = if kind_of(&meta) == "link" && visited <= top { sftp.metadata(remote.as_str()).await? } else { meta };
+        let meta = if kind_of(&meta) == "link" && picked { sftp.metadata(remote.as_str()).await? } else { meta };
         match kind_of(&meta) {
             "dir" => {
                 tokio::fs::create_dir_all(&local).await?;
                 for item in sftp.read_dir(remote.as_str()).await? {
                     let name = item.file_name().to_string();
                     let name = safe_name(&name)?;
-                    queue.push((join(&remote, name), local.join(name)));
+                    queue.push((join(&remote, name), local.join(name), false));
                 }
             }
             "file" => {

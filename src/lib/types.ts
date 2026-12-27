@@ -1,0 +1,279 @@
+// The JSON the engine speaks. It mirrors crates/core/src/model.rs.
+
+export type Protocol = "ssh" | "sftp" | "rdp" | "vnc" | "telnet" | "serial" | "local" | "web" | "app";
+
+/** From the engine: `true` or `false` says whether a value is stored. To the engine: `true` keeps it, text replaces it. */
+export type Secret = { $secret: boolean | string };
+
+export type Login = {
+  username: string;
+  domain: string;
+  password: Secret;
+  privateKey: Secret;
+  passphrase: Secret;
+  useAgent: boolean;
+  totp: Secret;
+};
+
+export type PamRef = { providerId: string; secretId: string; label: string; username: string; domain: string };
+
+export type Auth =
+  | { mode: "inherit" }
+  | { mode: "none" }
+  | { mode: "prompt"; username: string }
+  | ({ mode: "inline" } & Login)
+  | { mode: "saved"; credentialId: string }
+  | ({ mode: "pam" } & PamRef);
+
+type Proxy = { host: string; port: number; username: string; password: Secret };
+export type Via =
+  | { mode: "inherit" }
+  | { mode: "direct" }
+  | { mode: "ssh"; connectionId: string }
+  | ({ mode: "socks5" } & Proxy)
+  | ({ mode: "http" } & Proxy);
+
+export type Forward = {
+  id: string;
+  name: string;
+  kind: "local" | "remote" | "dynamic";
+  bindHost: string;
+  bindPort: number;
+  targetHost: string;
+  targetPort: number;
+  autoStart: boolean;
+};
+
+export type Node = {
+  id: string;
+  parent: string | null;
+  order: number;
+  kind: "folder" | "connection";
+  name: string;
+  color: string | null;
+  notes: string;
+  tags: string[];
+  favorite: boolean;
+  protocol: Protocol;
+  host: string;
+  port: number | null;
+  mac: string;
+  auth: Auth;
+  via: Via;
+  ssh: {
+    startupCommand: string;
+    keepaliveSeconds: number;
+    compression: boolean;
+    legacyAlgorithms: boolean;
+    agentForwarding: boolean;
+    forwards: Forward[];
+  };
+  terminal: { term: string; scheme: string; fontSize: number | null; logSession: boolean };
+  rdp: {
+    dynamicSize: boolean;
+    width: number;
+    height: number;
+    scale: number;
+    clipboard: boolean;
+    sound: boolean;
+    nla: boolean;
+    adminSession: boolean;
+    keyboardLayout: number;
+    gateway: { host: string; preferDirect: boolean; credentialId: string };
+    external: boolean;
+  };
+  vnc: { viewOnly: boolean; shared: boolean; quality: number | null };
+  serial: { device: string; baud: number; dataBits: number; parity: string; stopBits: number; flow: string };
+  local: { shell: string; args: string[]; cwd: string };
+  web: { url: string; systemBrowser: boolean };
+  app: { program: string; args: string[] };
+  updatedAt: number;
+};
+
+export type Credential = {
+  id: string;
+  name: string;
+  notes: string;
+  source: ({ type: "login" } & Login) | ({ type: "pam" } & PamRef);
+  updatedAt: number;
+};
+
+export type ProviderKind =
+  "secretServer" | "delineaPlatform" | "hashicorpVault" | "cyberarkPvwa" | "cyberarkCcp" | "onePassword" | "bitwarden";
+
+export type Provider = {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  url: string;
+  method: string;
+  username: string;
+  domain: string;
+  password: Secret;
+  clientId: string;
+  clientSecret: Secret;
+  token: Secret;
+  askOtp: boolean;
+  scope: string;
+  namespace: string;
+  caPem: string;
+  autoCheckIn: boolean;
+  updatedAt: number;
+};
+
+export type Snippet = {
+  id: string;
+  name: string;
+  body: string;
+  tags: string[];
+  sendEnter: boolean;
+  updatedAt: number;
+};
+
+export type KnownHost = {
+  id: string;
+  scheme: string;
+  host: string;
+  port: number;
+  algorithm: string;
+  fingerprint: string;
+  addedAt: number;
+};
+
+export type HistoryEntry = {
+  id: string;
+  nodeId: string;
+  name: string;
+  protocol: Protocol;
+  target: string;
+  username: string;
+  startedAt: number;
+  endedAt: number | null;
+  outcome: string;
+};
+
+export type Doc = {
+  name: string;
+  nodes: Node[];
+  credentials: Credential[];
+  providers: Provider[];
+  snippets: Snippet[];
+  knownHosts: KnownHost[];
+  history: HistoryEntry[];
+};
+
+export type Status = {
+  vaultPath: string;
+  vaultExists: boolean;
+  unlocked: boolean;
+  deviceUnlock: boolean;
+  recentVaults: string[];
+  version: string;
+  platform: string;
+};
+
+export type UiSettings = {
+  theme: "system" | "dark" | "light";
+  scheme: string;
+  fontSize: number;
+  fontFamily: string;
+  scrollback: number;
+  cursor: "block" | "bar" | "underline";
+  copyOnSelect: boolean;
+  pasteWarning: boolean;
+  autoReconnect: boolean;
+  confirmClose: boolean;
+  probeHosts: boolean;
+  checkUpdates: boolean;
+  commandAsControl: boolean;
+  sidebarWidth: number;
+  sidebarHidden: boolean;
+  collapsed: string[];
+};
+
+export type Settings = {
+  autoLockMinutes: number;
+  clipboardClearSeconds: number;
+  logDir: string | null;
+  ui: UiSettings;
+};
+
+export type PromptField = { name: string; label: string; secret: boolean; value: string; optional: boolean };
+export type Prompt =
+  | { type: "fields"; title: string; message: string; fields: PromptField[] }
+  | { type: "confirm"; title: string; message: string; detail: string }
+  | {
+      type: "identity";
+      scheme: string;
+      host: string;
+      port: number;
+      algorithm: string;
+      fingerprint: string;
+      known: string[];
+      detail: string;
+    };
+export type PendingPrompt = { id: string; sessionId: string | null; prompt: Prompt };
+
+export type Transfer = {
+  id: string;
+  sessionId: string;
+  name: string;
+  direction: "upload" | "download";
+  done: number;
+  total: number;
+  state: "running" | "done" | "failed";
+  message: string;
+};
+
+export type FileEntry = {
+  name: string;
+  path: string;
+  kind: "dir" | "file" | "link" | "other";
+  size: number;
+  modified: number | null;
+  mode: number | null;
+  owner: string;
+};
+
+export type SecretSummary = { id: string; name: string; path: string; kind: string; folder: boolean };
+
+export type ImportPreview = {
+  format: string;
+  connections: number;
+  folders: number;
+  credentials: number;
+  providers: number;
+  snippets: number;
+  secrets: number;
+  protocols: { protocol: Protocol; count: number }[];
+  sample: { name: string; protocol: Protocol; host: string }[];
+  notes: string[];
+};
+
+export type OpenRequest = {
+  nodeId?: string;
+  node?: Node;
+  view?: "sftp" | "tunnel";
+  cols?: number;
+  rows?: number;
+  width?: number;
+  height?: number;
+  scale?: number;
+};
+
+export type SessionEvent =
+  | {
+      type: "status";
+      state: "connecting" | "connected" | "closed" | "failed";
+      message?: string;
+      code?: string;
+      username?: string;
+    }
+  | { type: "banner" | "notice"; message: string }
+  | { type: "exit"; status: number }
+  | { type: "forward"; id: string; state: "listening" | "failed"; message: string; port: number }
+  | { type: "size"; width: number; height: number }
+  | { type: "pointer"; style: "default" | "none" }
+  | { type: "rfb" };
+
+export type ApiError = { code: string; message: string };

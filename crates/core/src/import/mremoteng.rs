@@ -32,9 +32,8 @@ impl Cipher<'_> {
         let mut key = [0u8; 32];
         pbkdf2_hmac::<Sha1>(self.password.as_bytes(), salt, self.iterations, &mut key);
         let nonce: [u8; 16] = nonce.try_into().ok()?;
-        let plain = AesGcm::<Aes256, U16>::new(&key.into())
-            .decrypt(&nonce.into(), Payload { msg: data, aad: salt })
-            .ok()?;
+        let plain =
+            AesGcm::<Aes256, U16>::new(&key.into()).decrypt(&nonce.into(), Payload { msg: data, aad: salt }).ok()?;
         String::from_utf8(plain).ok()
     }
 }
@@ -98,8 +97,7 @@ fn walk(element: &Element, parent: Option<&str>, cipher: &Cipher<'_>, out: &mut 
             let scheme = item.attr("Protocol").to_lowercase();
             let has_scheme = node.host.contains("://");
             let port = node.port.filter(|p| !matches!(p, 80 | 443)).map(|p| format!(":{p}")).unwrap_or_default();
-            node.web.url =
-                if has_scheme { node.host.clone() } else { format!("{scheme}://{}{port}", node.host) };
+            node.web.url = if has_scheme { node.host.clone() } else { format!("{scheme}://{}{port}", node.host) };
         }
         if item.attr("RDGatewayUsageMethod") != "Never" {
             node.rdp.gateway.host = item.attr("RDGatewayHostname").to_owned();
@@ -196,7 +194,9 @@ mod tests {
         let out = super::super::parse(&file(DEFAULT_PASSWORD), "confcons.xml", "confCons", None).unwrap();
         let get = |name: &str| out.nodes.iter().find(|n| n.name == name).unwrap();
         let folder = get("Servers & more");
-        assert!(matches!(&folder.auth, Auth::Inline { login } if login.password.expose() == "p&ss" && login.domain == "CORP"));
+        assert!(
+            matches!(&folder.auth, Auth::Inline { login } if login.password.expose() == "p&ss" && login.domain == "CORP")
+        );
         let dc1 = get("dc1");
         assert!(matches!(dc1.auth, Auth::Inherit));
         assert_eq!(dc1.rdp.gateway.host, "gw.corp");

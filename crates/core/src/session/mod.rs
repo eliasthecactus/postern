@@ -167,6 +167,30 @@ impl Core {
         self.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| Error::NotFound("That session".into()))
     }
 
+    /// Keystrokes and VNC traffic from the view. A locked vault takes no input.
+    pub async fn send_bytes(&self, id: &str, bytes: Vec<u8>) -> Result<()> {
+        if !self.is_unlocked() {
+            return Err(Error::Locked);
+        }
+        self.session(id)?.send(Input::Bytes(bytes)).await
+    }
+
+    /// Types the stored password into a session, for `sudo` prompts and remote lock screens.
+    pub async fn type_password(self: &Arc<Self>, id: &str) -> Result<()> {
+        let session = self.session(id)?;
+        let resolved = self.resolve_login(&session.node, Some(id)).await?;
+        let password = resolved.login.password;
+        let Some(text) = password.some() else {
+            return Err(Error::NotFound("A stored password".into()));
+        };
+        let input = match session.node.protocol {
+            Protocol::Rdp => Input::Json(text.chars().map(|c| json!({ "k": "char", "c": c })).collect()),
+            Protocol::Vnc => Input::Bytes(text.chars().flat_map(vnc::key_press).collect()),
+            _ => Input::Bytes(text.as_bytes().to_vec()),
+        };
+        session.send(input).await
+    }
+
     pub fn close_session(&self, id: &str) {
         if let Ok(session) = self.session(id) {
             session.cancel.cancel();

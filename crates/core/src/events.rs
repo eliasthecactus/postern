@@ -34,9 +34,7 @@ impl Flow {
     }
 
     pub fn ack(&self, bytes: usize) {
-        let _ = self
-            .pending
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |p| Some(p.saturating_sub(bytes)));
+        let _ = self.pending.try_update(Ordering::AcqRel, Ordering::Acquire, |p| Some(p.saturating_sub(bytes)));
         self.drained.notify_waiters();
     }
 
@@ -65,7 +63,10 @@ mod tests {
         let flow = Arc::new(Flow::default());
         flow.sent(Flow::LIMIT + 10);
         assert!(tokio::time::timeout(Duration::from_millis(20), flow.ready()).await.is_err());
-        let waiting = tokio::spawn({ let f = flow.clone(); async move { f.ready().await } });
+        let waiting = tokio::spawn({
+            let f = flow.clone();
+            async move { f.ready().await }
+        });
         flow.ack(Flow::LIMIT);
         tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap();
         flow.ack(usize::MAX);

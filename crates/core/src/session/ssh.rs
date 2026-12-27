@@ -346,8 +346,13 @@ impl Core {
                 let title = format!("Password for {user}@{}", node.host);
                 let hint = if attempt == 0 { "" } else { "That password was not accepted." };
                 let fields = vec![Field::secret("password", "Password")];
-                password =
-                    self.prompter.fields(session, &title, hint, fields).await?.remove("password").unwrap_or_default().into();
+                password = self
+                    .prompter
+                    .fields(session, &title, hint, fields)
+                    .await?
+                    .remove("password")
+                    .unwrap_or_default()
+                    .into();
             }
             if methods.contains(&MethodKind::Password) {
                 if !tried.contains(&"password") {
@@ -461,7 +466,8 @@ impl Core {
                     }
                 }
             }
-            let hint = if passphrase.is_empty() { "The key is encrypted." } else { "That passphrase was not accepted." };
+            let hint =
+                if passphrase.is_empty() { "The key is encrypted." } else { "That passphrase was not accepted." };
             let fields = vec![Field::secret("passphrase", "Passphrase")];
             let title = format!("Private key for {}", node.name);
             let mut answer = self.prompter.fields(session, &title, hint, fields).await?;
@@ -494,7 +500,7 @@ pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, rx: mpsc::Rece
     }
     for forward in &session.node.ssh.forwards {
         if forward.auto_start || view == Some("tunnel") {
-            forward::start(core, session, forward).await;
+            forward::start(session, forward).await;
         }
     }
     if view == Some("tunnel") {
@@ -516,12 +522,7 @@ async fn wait_closed(session: &Session, conn: &SshConn) -> Result<()> {
     }
 }
 
-async fn shell(
-    core: &Arc<Core>,
-    session: &Arc<Session>,
-    conn: &SshConn,
-    mut rx: mpsc::Receiver<Input>,
-) -> Result<()> {
+async fn shell(core: &Arc<Core>, session: &Arc<Session>, conn: &SshConn, mut rx: mpsc::Receiver<Input>) -> Result<()> {
     let channel = conn.open_channel().await?;
     let options = &session.node.ssh;
     if options.agent_forwarding {

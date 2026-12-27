@@ -16,12 +16,8 @@ fn login(username: &str, domain: &str, password: &str) -> Auth {
         return Auth::Inherit;
     }
     let (domain, username) = username.split_once('\\').unwrap_or((domain, username));
-    let login = Login {
-        username: username.into(),
-        domain: domain.into(),
-        password: Secret::new(password),
-        ..Login::default()
-    };
+    let login =
+        Login { username: username.into(), domain: domain.into(), password: Secret::new(password), ..Login::default() };
     Auth::Inline { login }
 }
 
@@ -106,7 +102,8 @@ pub fn royal_xml(root: &Element) -> Result<Imported> {
                 node.web.url = if uri.contains("://") { uri.to_owned() } else { format!("https://{uri}") };
             } else {
                 (node.host, node.port) = host_port(uri);
-                node.port = node.port.or(["RDPPort", "Port", "VNCPort"].iter().find_map(|p| object.get(p).parse().ok()));
+                node.port =
+                    node.port.or(["RDPPort", "Port", "VNCPort"].iter().find_map(|p| object.get(p).parse().ok()));
             }
         }
         let credential = object.get("CredentialID");
@@ -166,8 +163,8 @@ fn royal_json(objects: &[Value], parent: Option<&str>, out: &mut Imported) {
 }
 
 pub fn json(text: &str) -> Result<Imported> {
-    let value: Value =
-        serde_json::from_str(text).map_err(|e| Error::Import(format!("The file is not valid JSON: line {}", e.line())))?;
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| Error::Import(format!("The file is not valid JSON: line {}", e.line())))?;
     if let Some(objects) = value["Objects"].as_array() {
         let mut out = Imported::new("Royal TS");
         royal_json(objects, None, &mut out);
@@ -177,10 +174,13 @@ pub fn json(text: &str) -> Result<Imported> {
     let items = items.ok_or_else(|| Error::Import("This JSON file is not a known export.".into()))?;
     let mut out = Imported::new("Remote Desktop Manager");
     for item in items {
-        rdm(&|path: &[&str]| {
-            let found = path.iter().fold(item, |v, key| &v[*key]);
-            found.as_str().map(str::to_owned).or_else(|| found.as_u64().map(|n| n.to_string())).unwrap_or_default()
-        }, &mut out);
+        rdm(
+            &|path: &[&str]| {
+                let found = path.iter().fold(item, |v, key| &v[*key]);
+                found.as_str().map(str::to_owned).or_else(|| found.as_u64().map(|n| n.to_string())).unwrap_or_default()
+            },
+            &mut out,
+        );
     }
     Ok(out)
 }
@@ -191,10 +191,13 @@ pub fn rdm_xml(root: &Element) -> Imported {
     let mut out = Imported::new("Remote Desktop Manager");
     let list = root.child("Connections").unwrap_or(root);
     for item in list.children.iter().filter(|c| c.name == "Connection") {
-        rdm(&|path: &[&str]| {
-            let found = path.iter().try_fold(item, |e, key| e.child(key));
-            found.map_or(String::new(), |e| e.text.trim().to_owned())
-        }, &mut out);
+        rdm(
+            &|path: &[&str]| {
+                let found = path.iter().try_fold(item, |e, key| e.child(key));
+                found.map_or(String::new(), |e| e.text.trim().to_owned())
+            },
+            &mut out,
+        );
     }
     out
 }
@@ -363,7 +366,8 @@ pub fn csv(text: &str) -> Result<Imported> {
     let mut out = Imported::new("CSV");
     let first = text.lines().next().unwrap_or_default();
     let delimiter = if first.matches(';').count() > first.matches(',').count() { b';' } else { b',' };
-    let mut reader = csv::ReaderBuilder::new().delimiter(delimiter).flexible(true).trim(csv::Trim::All).from_reader(text.as_bytes());
+    let mut reader =
+        csv::ReaderBuilder::new().delimiter(delimiter).flexible(true).trim(csv::Trim::All).from_reader(text.as_bytes());
     let bad = |e: csv::Error| Error::Import(format!("The CSV file could not be read: {e}"));
     let headers: Vec<String> = reader.headers().map_err(bad)?.iter().map(str::to_lowercase).collect();
     let column = |names: &[&str]| headers.iter().position(|h| names.contains(&h.as_str()));
@@ -407,10 +411,12 @@ pub fn csv(text: &str) -> Result<Imported> {
 
 pub fn ssh_config(text: &str, home: Option<&Path>) -> Imported {
     let mut out = Imported::new("OpenSSH config");
-    let mut blocks: Vec<(Vec<String>, Vec<(String, String)>)> = vec![(vec!["*".into()], Vec::new())];
+    type Block = (Vec<String>, Vec<(String, String)>);
+    let mut blocks: Vec<Block> = vec![(vec!["*".into()], Vec::new())];
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (key, value) = line.split_once(|c: char| c.is_whitespace() || c == '=').unwrap_or((line, ""));
-        let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim().trim_matches('"').to_owned();
+        let value =
+            value.trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim().trim_matches('"').to_owned();
         match key.to_lowercase().as_str() {
             "host" => blocks.push((value.split_whitespace().map(str::to_owned).collect(), Vec::new())),
             // Conditions cannot be evaluated here, so the block applies to nothing.
@@ -424,7 +430,9 @@ pub fn ssh_config(text: &str, home: Option<&Path>) -> Imported {
     for (names, values) in &blocks {
         for alias in names.iter().filter(|n| !n.contains(['*', '?', '!'])) {
             // OpenSSH uses the first value it finds, and a host's own block comes before the defaults.
-            let all = |key: &str| values.iter().chain(&defaults).filter(|(k, _)| k == key).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+            let all = |key: &str| {
+                values.iter().chain(&defaults).filter(|(k, _)| k == key).map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            };
             let get = |key: &str| all(key).into_iter().next().unwrap_or_default();
             let host = Some(get("hostname")).filter(|h| !h.is_empty()).unwrap_or_else(|| alias.clone());
             let mut account = Login { username: get("user"), use_agent: true, ..Login::default() };
@@ -475,8 +483,15 @@ pub fn ssh_config(text: &str, home: Option<&Path>) -> Imported {
                 let (host, port) = host_port(address);
                 let account = Login { username: user.into(), use_agent: true, ..Login::default() };
                 let via = parent.clone().map_or(Via::Inherit, |connection_id| Via::Ssh { connection_id });
-                let node =
-                    Node { id: new_id(), name: hop.into(), host, port, auth: Auth::Inline { login: account }, via, ..Node::default() };
+                let node = Node {
+                    id: new_id(),
+                    name: hop.into(),
+                    host,
+                    port,
+                    auth: Auth::Inline { login: account },
+                    via,
+                    ..Node::default()
+                };
                 let id = node.id.clone();
                 out.nodes.push(node);
                 id
@@ -508,7 +523,16 @@ fn forward(key: &str, value: &str) -> Option<Forward> {
         "remoteforward" => ForwardKind::Remote,
         _ => ForwardKind::Dynamic,
     };
-    Some(Forward { id: new_id(), name: String::new(), kind, bind_host, bind_port, target_host, target_port, auto_start: true })
+    Some(Forward {
+        id: new_id(),
+        name: String::new(),
+        kind,
+        bind_host,
+        bind_port,
+        target_host,
+        target_port,
+        auto_start: true,
+    })
 }
 
 #[cfg(test)]
@@ -529,7 +553,9 @@ mod tests {
         assert_eq!(out.nodes.len(), 5, "bastion, web, db, far and hop1");
         let web = find(&out, "web");
         assert!(matches!(&web.via, Via::Ssh { connection_id } if *connection_id == find(&out, "bastion").id));
-        assert!(matches!(&web.auth, Auth::Inline { login } if login.username == "fallback" && !login.private_key.is_empty()));
+        assert!(
+            matches!(&web.auth, Auth::Inline { login } if login.username == "fallback" && !login.private_key.is_empty())
+        );
         assert_eq!((web.ssh.forwards.len(), web.ssh.forwards[0].target_port), (2, 80));
         assert_eq!(find(&out, "me@hop1:2222").port, Some(2222));
     }

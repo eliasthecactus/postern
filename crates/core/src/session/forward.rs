@@ -12,7 +12,6 @@ use super::{Session, ssh::SshConn};
 use crate::{
     error::{Error, Result},
     model::{Forward, ForwardKind},
-    state::Core,
 };
 
 fn bind_host(forward: &Forward) -> &str {
@@ -20,8 +19,8 @@ fn bind_host(forward: &Forward) -> &str {
 }
 
 /// Starts one forward and reports the outcome to the session's view.
-pub async fn start(core: &Arc<Core>, session: &Arc<Session>, forward: &Forward) {
-    let result = try_start(core, session, forward).await;
+pub async fn start(session: &Arc<Session>, forward: &Forward) {
+    let result = try_start(session, forward).await;
     let (state, message, port) = match &result {
         Ok(port) => ("listening", String::new(), *port),
         Err(e) => ("failed", e.to_string(), forward.bind_port),
@@ -31,7 +30,7 @@ pub async fn start(core: &Arc<Core>, session: &Arc<Session>, forward: &Forward) 
     }));
 }
 
-async fn try_start(core: &Arc<Core>, session: &Arc<Session>, forward: &Forward) -> Result<u16> {
+async fn try_start(session: &Arc<Session>, forward: &Forward) -> Result<u16> {
     let conn = session.ssh.get().ok_or_else(|| Error::Protocol("The session is not connected yet.".into()))?.clone();
     if forward.kind == ForwardKind::Remote {
         let target = (forward.target_host.clone(), forward.target_port);
@@ -46,7 +45,6 @@ async fn try_start(core: &Arc<Core>, session: &Arc<Session>, forward: &Forward) 
         });
         return Ok(port as u16);
     }
-    let _ = core;
     let host = bind_host(forward);
     let listener = TcpListener::bind((host, forward.bind_port))
         .await
