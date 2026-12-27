@@ -133,6 +133,14 @@ pub fn run() {
             });
             if let Some(window) = app.get_webview_window("main") {
                 window.show()?;
+                // Lets a development build be driven from outside, since macOS has no WebDriver for web views.
+                #[cfg(debug_assertions)]
+                if let Ok(script) = std::env::var("POSTERN_SCRIPT") {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(2));
+                        let _ = window.eval(script);
+                    });
+                }
             }
             Ok(())
         })

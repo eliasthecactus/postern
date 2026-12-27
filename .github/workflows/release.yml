@@ -1,0 +1,109 @@
+# Push a tag such as v1.2.3 to build, sign and publish a release. See docs/develop/releasing.md.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.create.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: The tag must match the version in the code
+        run: node scripts/version.mjs --check "${GITHUB_REF_NAME#v}"
+      - id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/changelog.mjs "${GITHUB_REF_NAME#v}" > notes.md
+          prerelease=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo true || echo false)
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="Postern ${GITHUB_REF_NAME#v}" \
+            -F body=@notes.md -F draft=true -F prerelease="$prerelease" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: draft
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # The oldest supported Ubuntu, so that the packages run on older distributions too.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - if: runner.os == 'Linux'
+        run: scripts/linux-packages.sh
+      - run: rustup target add ${{ matrix.target }}
+      - run: npm ci
+      # No build cache here: a release is built from the tagged source and nothing else.
+      - id: build
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.draft.outputs.id }}
+          args: --target ${{ matrix.target }}
+          retryAttempts: 1
+          updaterJsonPreferNsis: true
+          uploadUpdaterSignatures: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/${{ matrix.target }}/release/bundle/**/*.dmg
+            target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz
+            target/${{ matrix.target }}/release/bundle/**/*-setup.exe
+            target/${{ matrix.target }}/release/bundle/**/*.deb
+            target/${{ matrix.target }}/release/bundle/**/*.rpm
+            target/${{ matrix.target }}/release/bundle/**/*.AppImage
+
+  # Visible, and offered to installed apps, only once every platform is there.
+  publish:
+    needs: [draft, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Add checksums
+        run: |
+          mkdir files
+          gh release download "$GITHUB_REF_NAME" --dir files
+          cd files
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64 linux-aarch64; do
+            jq -e --arg p "$platform" '.platforms[$p] | .signature and .url' latest.json > /dev/null || { echo "::error::latest.json lacks $platform"; exit 1; }
+          done
+          sha256sum -- * > ../SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" ../SHA256SUMS
+      - run: gh release edit "$GITHUB_REF_NAME" --draft=false

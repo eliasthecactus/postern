@@ -65,6 +65,20 @@ pub fn fingerprint(der: &[u8]) -> String {
     format!("SHA256:{}", hex.join(":"))
 }
 
+/// A certificate problem in words. The original text names types of the TLS library.
+pub fn explain(problem: &str) -> &'static str {
+    let is = |word: &str| problem.contains(word);
+    if is("NotValidForName") {
+        "The certificate was issued for a different name."
+    } else if is("Expired") {
+        "The certificate has expired."
+    } else if is("NotValidYet") {
+        "The certificate is not valid yet."
+    } else {
+        "This computer does not know who issued the certificate. That is normal for servers that made their own."
+    }
+}
+
 /// Finishes the handshake and returns the certificate. The caller must check it before sending
 /// anything that matters.
 pub async fn connect_unverified(stream: BoxStream, host: &str) -> Result<(TlsStream<BoxStream>, Vec<u8>)> {

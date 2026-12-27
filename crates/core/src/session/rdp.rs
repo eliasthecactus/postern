@@ -183,7 +183,7 @@ async fn connect(
         if pinned.contains(&format!("{host}|{fingerprint}")) || check_accepted.lock().unwrap().contains(&fingerprint) {
             return true;
         }
-        *check_refused.lock().unwrap() = Some((endpoint.to_owned(), fingerprint, why.to_owned()));
+        *check_refused.lock().unwrap() = Some((endpoint.to_owned(), fingerprint, tls::explain(why).to_owned()));
         false
     });
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://eliasthecactus.github.io/postern/
+    about: Setup, every protocol, PAM systems and answers to common problems

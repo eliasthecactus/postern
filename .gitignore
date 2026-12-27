@@ -9,4 +9,6 @@ playwright-report/
 *.postern.lock
 .env*
 *.key
+*.pem
 .DS_Store
+src-tauri/gen/

@@ -1,0 +1,9 @@
+name: Idea
+description: Something Postern should be able to do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes: { label: What are you trying to get done? }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: How would it work? }
