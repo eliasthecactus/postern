@@ -106,6 +106,10 @@ pub struct Synced {
     pub raw: Secret,
     pub by: String,
     pub at: i64,
+    /// The hash of what the entry was at that time, if the server has lost it since. Sending the same again
+    /// does not make it newer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
     pub gap: Gap,
 }
 

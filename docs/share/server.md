@@ -107,11 +107,27 @@ Every member has all entries, so little is lost with the server. A backup still 
 postern-server backup /backup/postern.db --data /var/lib/postern-server
 ```
 
+It replaces the copy from the last time only when the new one is complete, so it can run every night. The files are readable only for the user that runs the server.
+
 In Docker, write it into the volume, for example with `docker compose exec postern-server postern-server backup /data/copy.db`, and copy it from there.
 
 To restore, stop the server, put the file into the data folder as `postern.db`, and remove `postern.db-wal` and `postern.db-shm`. Keep `server.crt` and `server.key` as well, or everyone is asked about a new certificate.
 
 What happened after the backup comes back from the apps. For the list of members, an owner has to be online once. Until then the others see a message and keep working offline. Only someone who joined after the backup, while no owner was connected, may need a new invite.
+
+::: warning If you removed someone after the backup was made
+The restored server does not know that yet. Let an owner open the app before anyone else joins. From then on the person is out again, and whatever they wrote in between counts for nobody who was there before.
+:::
+
+### "The member list on the server is not the one that this computer knows"
+
+After a restore, two owners can change the list of members before either has seen what the other did. Then there are two lists, and the server keeps the one that reached it first. Whoever has the other one sees this message, and their app changes nothing by itself. To get back together:
+
+1. Agree on the list on the server. `postern-server list` shows it.
+2. Whoever sees the message chooses **Leave**, then **End it here**. The entries stay as their own.
+3. An owner sends them a new invite. When they are in, they can delete the copies.
+
+The same message without a restore means that somebody has tampered with the server. Find out what happened before you go on.
 
 ## Updates
 
@@ -132,5 +148,5 @@ Someone who takes over the server can delete data, hold back changes, or show yo
 ## Good to know
 
 - `postern-server list` shows the shared vaults with their members, `postern-server health` tells a monitoring system if it answers.
-- A shared vault can have 20,000 entries and 1,000 members.
+- A shared vault can have 20,000 entries and 1,000 members. Deleted entries count too, because the apps have to learn about them.
 - The log goes to the console, so `journalctl` or `docker logs` shows it. `RUST_LOG=debug` makes it say more.

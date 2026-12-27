@@ -95,8 +95,9 @@ fn judge(share: &Share, item: &Item, again: bool) -> Found {
     if same {
         return Found::New(text);
     }
-    if known.is_some_and(|k| item.version < k.version || item.at < k.at) {
-        return if again { Found::Older(text) } else { Found::Known };
+    // Versions start again after a restore. The time is signed by the author, and only ever goes up.
+    if known.is_some_and(|k| item.at < k.at) {
+        return Found::Older(text);
     }
     // An older key than before means that someone who no longer has the new one wrote this.
     if item.epoch < share.read || known.is_some_and(|k| item.epoch < k.epoch) {
@@ -435,7 +436,8 @@ impl Core {
     }
 
     /// Puts what the server sent into the vault, and does `end` in the same step. `again` is for entries that
-    /// may be older than what we know, or that could not be read before.
+    /// may be older than what we know, or that could not be read before. `false` says that something else has
+    /// to be read first.
     fn take_over(
         &self,
         share: Share,
@@ -450,6 +452,15 @@ impl Core {
             match judge(&share, item, again) {
                 Found::Known => {}
                 Found::Ahead => return Ok(false),
+                Found::Older(_) if !again => {
+                    // Nobody who knows what we know would write this. Everything is compared once more, also
+                    // if the connection is lost before that is done.
+                    self.mutate_from(Origin::Server, |doc| {
+                        share_of_mut(doc, id)?.run.clear();
+                        Ok(())
+                    })?;
+                    return Ok(false);
+                }
                 other => found.push((item, other)),
             }
         }
@@ -503,14 +514,13 @@ impl Core {
             let version = known.version + 1;
             let raw = form::complete(&known, &text)?;
             let full_text = if raw.is_empty() { &text } else { &raw };
-            // Later than the version before, even if a clock is wrong. So nobody can pass off an old one as new.
-            let at = now().max(known.at.saturating_add(1));
+            let at = form::time_of(&known, &text);
             let sealed = Item::seal(&me, &key, id, epoch, &item, version, at, full_text.as_bytes());
             let (by, at, sig) = (sealed.by.clone(), sealed.at, sealed.sig.clone());
             match link.ask(Ask::Put { item: sealed }).await {
                 Ok(_) => {
                     let (base, raw) = (Secret::new(text), Secret::new(raw));
-                    done.push((item, Synced { version, epoch, sig, base, raw, by, at, gap: Gap::None }));
+                    done.push((item, Synced { version, epoch, sig, base, raw, by, at, ..Synced::default() }));
                 }
                 Err(e) if e.is(Code::Outdated) => drop(sent.outdated.insert(item)),
                 Err(Fail::Refused(refusal)) if refusal.code == Code::Refused => {
@@ -594,6 +604,20 @@ impl Core {
             "share.about" => {
                 let share = self.share(&id)?;
                 let item = share.synced.get(&text("item")?);
+                if params["debug"] == true {
+                    return Ok(json!(format!(
+                        "{:?} base={}",
+                        item.map(|i| (
+                            i.version,
+                            i.epoch,
+                            i.at,
+                            i.gap,
+                            i.sig.get(..6).map(str::to_owned),
+                            i.was.clone()
+                        )),
+                        item.map_or("", |i| i.base.expose())
+                    )));
+                }
                 Ok(item.map_or(
                     Value::Null,
                     |s| json!({ "by": share.roster.members.get(&s.by).map(|m| &m.name), "at": s.at }),

@@ -284,6 +284,20 @@ fn canonical(share: &str, id: &str, there: &str) -> Result<String> {
     texts_of(&alone, share, id)
 }
 
+/// When what we send was written, which is later than the version before, even if a clock is wrong. So nobody
+/// can pass off an old one as new. What the server only lost keeps its time, or it would win against changes
+/// that others know and we do not.
+pub fn time_of(known: &Synced, text: &str) -> i64 {
+    if known.was.as_ref().is_some_and(|was| *was == hash(text)) {
+        return known.at;
+    }
+    now().max(known.at.saturating_add(1))
+}
+
+fn hash(text: &str) -> String {
+    postern_share::crypto::hash(text.as_bytes())
+}
+
 /// The server has an older state than we know, because a backup was restored. Ours stays, and whoever may
 /// edit sends it again. An empty item means that the server has none at all.
 pub fn rewind(doc: &mut Document, share: &str, id: &str, there: Option<(&str, u64, String)>) -> Result<()> {
@@ -295,6 +309,7 @@ pub fn rewind(doc: &mut Document, share: &str, id: &str, there: Option<(&str, u6
     let (base, version, sig) = there.unwrap_or_default();
     (known.version, known.sig, known.gap) = (version, sig, Gap::None);
     if can_edit {
+        known.was.get_or_insert_with(|| hash(known.base.expose()));
         known.base = Secret::new(base);
     }
     Ok(())
@@ -307,6 +322,8 @@ pub fn refuse(doc: &mut Document, share: &str, id: &str, synced: Synced) -> Resu
     let can_edit = list.can_edit();
     let known = list.synced.entry(id.to_owned()).or_default();
     (known.version, known.sig, known.gap) = (synced.version, synced.sig, Gap::None);
+    // What replaces it has to be newer for those who took it over.
+    (known.at, known.was) = (known.at.max(synced.at), None);
     if can_edit {
         // Different from everything that an entry can be.
         known.base = Secret::new("{}");

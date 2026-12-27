@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use common::team::*;
+use common::{Rig, team::*};
 use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -300,4 +300,49 @@ async fn two_owners_at_the_same_time() {
     add(&ben, &id, "after").await;
     sees(&olga, &id, &["after"]).await;
     assert_eq!(doc(&olga).await["shares"][0]["roster"]["epoch"], 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restore_the_latest_change_wins() {
+    let mut site = Site::new().await;
+    let olga = person().await;
+    let id = create(&site, &olga).await;
+    let ben = join(&olga, &id, "editor", "Ben").await;
+    let lock = async |rig: &Rig| drop(rig.call("vault.lock", json!({})).await);
+    let unlock = async |rig: &Rig| {
+        rig.call("vault.unlock", json!({ "password": PASSWORD })).await;
+        is(rig, &id, "online").await;
+    };
+    let empty = site.backup();
+    add(&olga, &id, "web").await;
+    let backup = site.backup();
+    for host in ["a", "b", "c", "d"] {
+        edit(&olga, "web", "host", host.into()).await;
+        until(host, async || node(&ben, "web").await["host"] == host).await;
+    }
+
+    // Ben is away while the server is set back and someone goes on working. His version has the higher
+    // number, but it is not the later one.
+    lock(&ben).await;
+    site.restore(&backup).await;
+    is(&olga, &id, "online").await;
+    edit(&olga, "web", "host", "after".into()).await;
+    settled().await;
+    unlock(&ben).await;
+    settled().await;
+    assert_eq!([node(&olga, "web").await["host"].clone(), node(&ben, "web").await["host"].clone()], ["after"; 2]);
+
+    // Now he misses a change, and is the first one who gives the server back what it lost.
+    lock(&ben).await;
+    edit(&olga, "web", "host", "missed".into()).await;
+    settled().await;
+    lock(&olga).await;
+    site.restore(&empty).await;
+    unlock(&ben).await;
+    settled().await;
+    assert_eq!(node(&ben, "web").await["host"], "after");
+    unlock(&olga).await;
+    until("the later change", async || node(&ben, "web").await["host"] == "missed").await;
+    assert_eq!(node(&olga, "web").await["host"], "missed");
+    assert_eq!((names(&olga, &id).await, names(&ben, &id).await), (vec!["web".to_owned()], vec!["web".to_owned()]));
 }

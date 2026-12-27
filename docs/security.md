@@ -44,7 +44,7 @@ Entries that you [share](/share/) are encrypted before they leave your computer.
 
 - **Everyone in a shared vault can find out its passwords**, whatever their role. Personal logins and PAM accounts stay personal.
 - **Someone who is removed** gets nothing new. What they knew, they still know, so change those passwords.
-- **Someone who may edit** can change where a shared connection leads. They cannot reach your own logins, and no program starts without your consent.
+- **Someone who may edit** can change where a shared connection leads. Before your own login or PAM account goes to a new place, and before a command, a tunnel or a program starts, Postern asks you.
 
 ## Updates
 
@@ -66,4 +66,8 @@ Postern sends no statistics and has no account. The only request it makes by its
 
 ## Reviews
 
-Before the first release, a separate review of the code looked for ways to attack it. It was done with an AI model, not by a security company. It found 18 problems, some of them serious. All of them were fixed before the release, and most of the attacks that worked are now [automatic tests](https://github.com/eliasthecactus/postern/blob/main/crates/core/tests/attacks.rs). No independent person has audited Postern so far.
+Before the first release, a separate review of the code looked for ways to attack it. It was done with an AI model, not by a security company. It found 18 problems, some of them serious. All of them were fixed before the release, and most of the attacks that worked are now [automatic tests](https://github.com/eliasthecactus/postern/blob/main/crates/core/tests/attacks.rs).
+
+Shared vaults, their server and the platforms were reviewed the same way before they were released. Two reviews found 30 problems, among them ways to lose changes after a restored backup and to lead somebody's own login to another server. They were fixed before the release, and what does not go away is listed above and in the [limits of the design](/develop/sharing#limits-of-the-design).
+
+No independent person has audited Postern so far.

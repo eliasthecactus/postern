@@ -10,6 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 - Share a folder with others: what one adds, changes or removes reaches everyone, and it keeps working offline
 - Invites that work at once or only after your approval, with three roles: can use, can edit, owner
 - A login of your own on shared connections, and shared PAM systems where everyone signs in as themselves
+- Postern asks before your own login, a command or a tunnel follows a change that somebody else made
 - `postern-server`, a small server to run yourself, which stores only encrypted data
 
 ### Platforms

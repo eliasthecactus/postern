@@ -26,7 +26,7 @@ From now on, whatever you put into this folder is shared. Postern asks before yo
 | **For more than one person** | One code for a whole team. Otherwise it works once. |
 | **Valid for** | A day, a week, a month, or until you withdraw it |
 
-When someone asks, a number appears next to the shared vault. Both sides see the same eight digits. Compare them on the phone, and you know that it is really this person who gets in.
+When someone asks, a number appears next to the shared vault. Both sides see the same sixteen digits. Compare them on the phone, and you know that it is really this person who gets in.
 
 ## Roles
 
@@ -47,9 +47,9 @@ To sign in with a password, a computer has to know it. Someone who wants to can 
 
 In a shared connection or folder, **Login** has two sides. **The same for everyone** is part of the shared vault. **Only mine** is a login that nobody else sees, and it wins over the shared one. It also works if you may not change anything else.
 
-On a folder it applies to everything inside. If somebody changes the address or the route of a connection, Postern forgets the password in your own login for it and asks you again, so that nobody can lead it to another server.
+On a folder it applies to everything inside.
 
-A login on a folder also goes to connections that others add to it later. Use it only where you trust everyone who may edit.
+Others can change where a shared connection leads. So before your own login goes somewhere new, Postern shows you the server, the way there and the login, and connects only when you agree. It does the same before it uses your PAM account, runs a startup command, opens a tunnel or lends out your SSH agent for a shared connection. You are asked once, and again after someone changes one of these things.
 
 ## With a PAM system
 
@@ -61,7 +61,15 @@ This is the safest way to work together: the shared vault says where the passwor
 
 All entries are also in your own vault. Without the server you can connect, and change things too. The changes are sent when it is back.
 
-If two people changed the same thing in the meantime, the change that reached the server first wins, and the other version is kept next to it as "… (my version)". Changes to different fields of an entry are simply combined.
+If two people changed the same thing in the meantime, the change that reached the server first wins, and the other version is kept next to it as "… (my version)". Changes to different fields of an entry are simply combined. A login counts as one field, so nobody ends up with the user name of one and the password of the other.
+
+If you may no longer edit when you come back, your unsent changes are not lost: they are in a folder of your own called "… (my version)".
+
+An entry that the server does not accept, for example because the shared vault is full, holds up nothing else. **Settings › Shared vaults** says which one it is. An entry can hold about 380 kB of text.
+
+## Different versions of Postern
+
+They work together. If someone uses something that your version does not know yet, the entry stays as you had it, and Postern tells you to update when you try to change it.
 
 ## When someone leaves
 
@@ -73,4 +81,4 @@ What somebody already knew, they still know. **Change the passwords that were sh
 
 **Leave** removes the entries from your vault. **Delete for everyone** ends it: the server deletes its content, and you keep the entries as your own. If you are the last owner, make somebody else an owner first, or delete it.
 
-If the server is gone for good, both still work on your side, and you can keep the entries.
+If the server is gone for good, both still work on your side, and you can keep the entries. You can come back later with a new invite.
