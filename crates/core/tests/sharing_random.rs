@@ -150,7 +150,8 @@ async fn run(seed: u64) {
             break;
         }
         last = now;
-        if round == 25 {
+        // An app notices only after half a minute that a connection is dead, if nobody tells it.
+        if round == 75 {
             for (who, mine) in all.iter().enumerate() {
                 eprintln!("{who}: {}", state(&people[who], &id).await);
                 for node in mine.iter().filter(|n| !all[(who + 1) % all.len()].contains(n)) {
