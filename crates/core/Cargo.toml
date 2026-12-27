@@ -25,7 +25,7 @@ anyhow = "1"
 bytes = "1"
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
-base64 = "0.22"
+base64 = "0.23"
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.4"
 url = "2"
@@ -42,7 +42,7 @@ hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
 md-5 = "0.11"
-num-bigint = "0.4"
+num-bigint = "0.5"
 
 # Protocols
 russh = { version = "0.67", features = ["cipher-3des"] }
@@ -70,7 +70,7 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 # Desktop integration
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
-dirs = "6"
+dirs = "7"
 quick-xml = "0.43"
 csv = "1"
 
