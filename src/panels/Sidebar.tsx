@@ -2,6 +2,7 @@ import {
   ArrowUpCircle,
   ChevronRight,
   ClipboardList,
+  ClipboardPaste,
   CloudAlert,
   CloudOff,
   Copy,
@@ -22,9 +23,12 @@ import {
   Plus,
   Power,
   RefreshCw,
+  ScrollText,
   Search,
   ServerCog,
   Settings,
+  SquareChevronRight,
+  SquarePen,
   Star,
   Trash2,
   Users,
@@ -33,11 +37,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { keyHint } from "../lib/keys";
-import { PLATFORMS, targetOf } from "../lib/model";
+import { CONSOLES, PLATFORMS, targetOf } from "../lib/model";
 import { isShareRoot, mayEdit } from "../lib/shares";
 import {
   attempt,
   copyLogin,
+  copyNodes,
   copyText,
   createNode,
   createPlatform,
@@ -48,6 +53,7 @@ import {
   moveNodes,
   open,
   openConsole,
+  pasteNodes,
   patchSettings,
   platformOf,
   refreshPlatform,
@@ -83,13 +89,39 @@ export const platformMenu = (parent: string | null = null): MenuItem[] =>
     run: () => createPlatform(kind, parent),
   }));
 
+/** The entries among them that a command can run on. */
+const runnable = (nodes: Node[]) =>
+  nodes.filter((n) => n.kind === "connection" && (n.protocol === "ssh" || n.protocol === "sftp"));
+
+const runMenu = (nodes: Node[]): MenuItem =>
+  runnable(nodes).length > 0 && {
+    label: "Run a command…",
+    icon: <SquareChevronRight size={14} />,
+    run: () => setStore({ runner: { ids: runnable(nodes).map((n) => n.id), body: "" } }),
+  };
+
+const copyMenu = (ids: string[], shown = false): MenuItem => ({
+  label: "Copy",
+  icon: <Copy size={14} />,
+  hint: shown ? keyHint("C") : undefined,
+  run: () => void copyNodes(ids),
+});
+
+/** Programs of the clouds that bring a shell of their own. */
+const SHELLS: Partial<Record<PlatformKind, string>> = {
+  aws: "Open a shell with Session Manager",
+  azure: "Open a shell with az ssh",
+  gcloud: "Open a shell with gcloud",
+};
+
 /** The other ways to reach a machine of a platform, and its power switches. */
 function machineMenu(node: Node): MenuItem[] {
   const kind = platformOf(node)?.kind;
   if (!node.remote || !kind || kind === "guacamole") return [];
   const vm = node.remote.kind === "vm";
+  const container = kind === "docker" || kind === "kubernetes";
   const power = getStore().power[node.id];
-  const via = (protocol: "ssh" | "rdp" | "proxmox", label: string): MenuItem =>
+  const via = (protocol: "ssh" | "rdp" | "proxmox" | "container" | "hyperv", label: string): MenuItem =>
     node.protocol !== protocol && { label, run: () => void open(node, { protocol }) };
   const flip = (action: Parameters<typeof switchPower>[1], label: string, danger = false): MenuItem => ({
     label,
@@ -97,16 +129,30 @@ function machineMenu(node: Node): MenuItem[] {
     icon: action === "start" ? <Play size={14} /> : action === "reboot" ? <RefreshCw size={14} /> : <Power size={14} />,
     run: () => void switchPower(node, action),
   });
+  const shell = SHELLS[kind];
   return [
     null,
-    via("ssh", "Connect with SSH"),
+    !container && via("ssh", "Connect with SSH"),
     vm && via("rdp", "Connect with RDP"),
+    !!shell && via("container", shell),
+    container && {
+      label: "Follow its output",
+      icon: <ScrollText size={14} />,
+      run: () => void open(node, { view: "logs" }),
+    },
+    kind === "hyperv" && via("hyperv", "Open the console"),
+    kind === "hyperv" && {
+      label: "Open an enhanced session",
+      run: () => void open(node, { protocol: "hyperv", view: "enhanced" }),
+    },
     ...(kind === "proxmox"
       ? [
           via("proxmox", "Open the console"),
           vm && { label: "Open the serial console", run: () => void open(node, { protocol: "proxmox", view: "text" }) },
         ]
-      : [
+      : []),
+    ...(kind === "vsphere"
+      ? [
           {
             label: "Open the console in the browser",
             icon: <ExternalLink size={14} />,
@@ -117,14 +163,16 @@ function machineMenu(node: Node): MenuItem[] {
             icon: <MonitorPlay size={14} />,
             run: () => void openConsole(node, false),
           },
-        ]),
-    ...(node.remote.kind === "node"
+        ]
+      : []),
+    ...(node.remote.kind === "node" || kind === "kubernetes"
       ? []
       : [
           null,
           power !== "on" && flip("start", power === "suspended" ? "Resume" : "Start"),
           power !== "off" && flip("shutdown", "Shut down"),
           power !== "off" && flip("reboot", "Restart"),
+          power === "on" && (vm || kind === "docker") && flip("suspend", vm ? "Suspend" : "Pause"),
           power !== "off" && flip("stop", "Stop at once…", true),
         ]),
   ];
@@ -148,6 +196,18 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
         disabled: !hosts.length,
         run: () => openAll(hosts),
       },
+      runMenu(selected),
+      null,
+      {
+        label: "Edit together…",
+        icon: <SquarePen size={14} />,
+        run: () => setStore({ bulk: selected.map((n) => n.id) }),
+      },
+      copyMenu(
+        selected.map((n) => n.id),
+        true,
+      ),
+      null,
       {
         label: "Delete…",
         icon: <Trash2 size={14} />,
@@ -169,6 +229,7 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
         disabled: !inside.length,
         run: () => openAll(inside),
       },
+      runMenu(inside),
       null,
       isShareRoot(node) && {
         label: "Members and invites…",
@@ -184,6 +245,16 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
       null,
       editable && { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection", node.id) },
       editable && { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder", node.id) },
+      null,
+      !node.platform && !node.remote && !isShareRoot(node) && copyMenu([node.id], true),
+      editable &&
+        !node.platform &&
+        !node.remote && {
+          label: "Paste",
+          icon: <ClipboardPaste size={14} />,
+          hint: keyHint("V"),
+          run: () => void pasteNodes(node.id),
+        },
       null,
       { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
       !node.remote &&
@@ -204,6 +275,7 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
       run: () => open(node),
     },
     ssh && { label: "Browse files", icon: <FolderTree size={14} />, run: () => open(node, { view: "sftp" }) },
+    runMenu([node]),
     ssh && node.ssh.forwards.length > 0 && { label: "Open tunnels only", run: () => open(node, { view: "tunnel" }) },
     !external &&
       getStore().active !== null && {
@@ -231,8 +303,9 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
       icon: <Star size={14} />,
       run: () => void attempt(() => saveItem("nodes", { ...node, favorite: !node.favorite })),
     },
+    !CONSOLES.includes(node.protocol) && copyMenu([node.id], true),
     editable &&
-      !["guacamole", "proxmox"].includes(node.protocol) && {
+      !CONSOLES.includes(node.protocol) && {
         label: "Duplicate",
         icon: <CopyPlus size={14} />,
         run: () => void attempt(() => call("node.duplicate", { id: node.id })),
@@ -353,6 +426,14 @@ export function Sidebar() {
   };
 
   const onKey = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      if (e.key === "c" && selection.length) void copyNodes(selection);
+      else if (e.key === "v") void pasteNodes(currentFolder());
+      else if (e.key === "a") setStore({ selection: rows.map((r) => r.node.id) });
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const at = rows.findIndex((r) => r.node.id === selection.at(-1));
     const row = rows[at];
@@ -389,7 +470,7 @@ export function Sidebar() {
           <FolderPlus size={15} />
         </IconButton>
         <IconButton
-          label="Add Guacamole, Proxmox or vCenter"
+          label="Add a platform, such as Proxmox or Kubernetes"
           onClick={(e) => openMenu(e, platformMenu(currentFolder()))}
         >
           <ServerCog size={15} />
@@ -446,6 +527,12 @@ export function Sidebar() {
             openMenu(e, [
               { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection") },
               { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder") },
+              {
+                label: "Paste",
+                icon: <ClipboardPaste size={14} />,
+                hint: keyHint("V"),
+                run: () => void pasteNodes(null),
+              },
               null,
               ...platformMenu(),
               null,
@@ -542,7 +629,7 @@ export function Sidebar() {
               New connection
             </Button>
             <Button onClick={() => setStore({ section: "transfer" })}>Import…</Button>
-            <Button onClick={(e) => openMenu(e, platformMenu())}>Guacamole, Proxmox, vCenter…</Button>
+            <Button onClick={(e) => openMenu(e, platformMenu())}>Proxmox, vCenter, Kubernetes…</Button>
           </div>
         )}
         {nodes.length > 0 && !rows.length && <div className="empty">Nothing matches “{filter}”.</div>}

@@ -1,15 +1,34 @@
 //! The clipboard, and the care that copied secrets need.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
+/// A picture as rows of red, green, blue and alpha, from the top.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+
+/// What a clipboard holds: one of the three.
+#[derive(Default)]
+struct Held {
+    text: String,
+    files: Vec<PathBuf>,
+    picture: Option<Picture>,
+}
+
 pub struct Clipboard {
     /// Stands in for the system clipboard, so that tests leave the real one alone.
-    memory: Option<Mutex<String>>,
+    memory: Option<Mutex<Held>>,
     /// Digest of the last secret that was copied from the vault.
     secret: Mutex<Option<[u8; 32]>>,
 }
@@ -29,7 +48,7 @@ impl Clipboard {
 
     pub fn read(&self) -> String {
         match &self.memory {
-            Some(text) => text.lock().unwrap().clone(),
+            Some(held) => held.lock().unwrap().text.clone(),
             None => arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default(),
         }
     }
@@ -43,6 +62,40 @@ impl Clipboard {
 
     pub fn write(&self, text: &str) -> Result<()> {
         self.put(text, false)
+    }
+
+    /// Files and folders that were copied in the file manager.
+    pub fn read_files(&self) -> Vec<PathBuf> {
+        match &self.memory {
+            Some(held) => held.lock().unwrap().files.clone(),
+            None => arboard::Clipboard::new().and_then(|mut c| c.get().file_list()).unwrap_or_default(),
+        }
+    }
+
+    pub fn write_files(&self, files: &[PathBuf]) -> Result<()> {
+        if let Some(memory) = &self.memory {
+            *memory.lock().unwrap() = Held { files: files.to_vec(), ..Held::default() };
+            return Ok(());
+        }
+        arboard::Clipboard::new().and_then(|mut c| c.set().file_list(files)).map_err(unavailable)
+    }
+
+    pub fn read_picture(&self) -> Option<Picture> {
+        if let Some(held) = &self.memory {
+            return held.lock().unwrap().picture.clone();
+        }
+        let image = arboard::Clipboard::new().and_then(|mut c| c.get_image()).ok()?;
+        Some(Picture { width: image.width, height: image.height, pixels: image.bytes.into_owned() })
+    }
+
+    pub fn write_picture(&self, picture: Picture) -> Result<()> {
+        if let Some(memory) = &self.memory {
+            *memory.lock().unwrap() = Held { picture: Some(picture), ..Held::default() };
+            return Ok(());
+        }
+        let Picture { width, height, pixels } = picture;
+        let image = arboard::ImageData { width, height, bytes: pixels.into() };
+        arboard::Clipboard::new().and_then(|mut c| c.set_image(image)).map_err(unavailable)
     }
 
     /// Copies a secret and takes it off the clipboard again after `seconds`, if it is still there.
@@ -63,7 +116,7 @@ impl Clipboard {
 
     fn clear(&self) {
         match &self.memory {
-            Some(text) => text.lock().unwrap().clear(),
+            Some(held) => *held.lock().unwrap() = Held::default(),
             None => {
                 let _ = arboard::Clipboard::new().and_then(|mut c| c.clear());
             }
@@ -73,7 +126,7 @@ impl Clipboard {
     /// `concealed` keeps the text out of clipboard history tools that honour the platform's marker.
     fn put(&self, text: &str, concealed: bool) -> Result<()> {
         if let Some(memory) = &self.memory {
-            text.clone_into(&mut memory.lock().unwrap());
+            *memory.lock().unwrap() = Held { text: text.to_owned(), ..Held::default() };
             return Ok(());
         }
         let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;

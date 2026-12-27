@@ -32,6 +32,68 @@ pub struct Document {
     /// What we said yes to for entries that others can change, by entry. Never leaves this vault.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agreed: BTreeMap<String, Vec<String>>,
+    /// Sets of connections that open together.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<Workspace>,
+    /// What was deleted, for a while.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trash: Vec<Trashed>,
+    /// Opens the files that this vault keeps outside: the history and the recordings. It stays the same when the
+    /// master password changes.
+    #[serde(skip_serializing_if = "Secret::is_empty")]
+    pub files_key: Secret,
+    /// There are recordings that only this vault can open.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recorded: bool,
+}
+
+/// Tabs that open together, and how they share the window.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub tabs: Vec<Pane>,
+    pub updated_at: i64,
+}
+
+/// One session, or two halves of a tab.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Pane {
+    Split {
+        dir: String,
+        ratio: f64,
+        a: Box<Pane>,
+        b: Box<Pane>,
+    },
+    One {
+        node_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<Protocol>,
+    },
+}
+
+/// Things that were deleted together, and come back together.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Trashed {
+    pub id: String,
+    pub at: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<Credential>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<Provider>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<Snippet>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<Workspace>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agreed: BTreeMap<String, Vec<String>>,
 }
 
 /// A vault that is shared with others through a server. Its entries live in this document like all others
@@ -113,6 +175,28 @@ pub struct Synced {
     pub gap: Gap,
 }
 
+impl Trashed {
+    /// What the interface gets to see of it.
+    pub fn summary(&self) -> serde_json::Value {
+        let ids: Vec<&str> = self.nodes.iter().map(|n| n.id.as_str()).collect();
+        // The ones that were picked, without what was inside of them.
+        let top = self.nodes.iter().filter(|n| n.parent.as_deref().is_none_or(|p| !ids.contains(&p)));
+        let names: Vec<&str> = top
+            .map(|n| n.name.as_str())
+            .chain(self.credentials.iter().map(|x| x.name.as_str()))
+            .chain(self.providers.iter().map(|x| x.name.as_str()))
+            .chain(self.snippets.iter().map(|x| x.name.as_str()))
+            .chain(self.workspaces.iter().map(|x| x.name.as_str()))
+            .collect();
+        let count = self.nodes.len()
+            + self.credentials.len()
+            + self.providers.len()
+            + self.snippets.len()
+            + self.workspaces.len();
+        serde_json::json!({ "id": self.id, "at": self.at, "names": names, "count": count })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeKind {
@@ -138,6 +222,10 @@ pub enum Protocol {
     Guacamole,
     /// The console of a machine, container or node on Proxmox VE.
     Proxmox,
+    /// A shell inside a container of Docker or Kubernetes.
+    Container,
+    /// The screen of a machine on Hyper-V.
+    Hyperv,
 }
 
 impl Protocol {
@@ -148,7 +236,14 @@ impl Protocol {
             Protocol::Vnc => Some(5900),
             Protocol::Telnet => Some(23),
             Protocol::Web => Some(443),
-            Protocol::Serial | Protocol::Local | Protocol::App | Protocol::Guacamole | Protocol::Proxmox => None,
+            // The port on which a Hyper-V host offers the screens of its machines.
+            Protocol::Hyperv => Some(2179),
+            Protocol::Serial
+            | Protocol::Local
+            | Protocol::App
+            | Protocol::Guacamole
+            | Protocol::Proxmox
+            | Protocol::Container => None,
         }
     }
 }
@@ -226,6 +321,19 @@ pub enum PlatformKind {
     Proxmox,
     /// vCenter, or a single ESXi host.
     Vsphere,
+    Docker,
+    Kubernetes,
+    Hyperv,
+    Aws,
+    Azure,
+    Gcloud,
+}
+
+impl PlatformKind {
+    /// Whether it is reached through its command-line program and not through its API.
+    pub fn runs_commands(self) -> bool {
+        !matches!(self, PlatformKind::Guacamole | PlatformKind::Proxmox | PlatformKind::Vsphere)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -244,6 +352,14 @@ pub struct Platform {
     pub insecure: bool,
     /// Look for changes after unlocking and every few minutes, as long as that needs no questions.
     pub auto_refresh: bool,
+    /// The SSH connection to the server where the command-line program runs. Without one it runs here.
+    pub run_on: Option<String>,
+    /// Another program than the usual one, such as `podman` for `docker`.
+    pub program: String,
+    /// Context of Docker or Kubernetes, profile of AWS, subscription of Azure, project of Google Cloud.
+    pub scope: String,
+    /// Namespace of Kubernetes, region of AWS.
+    pub area: String,
 }
 
 impl Platform {
@@ -305,6 +421,9 @@ pub struct Login {
     pub use_agent: bool,
     /// Base32 TOTP seed, used to answer one-time-code prompts.
     pub totp: Secret,
+    /// An OpenSSH certificate for the private key. It is no secret.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub certificate: String,
 }
 
 /// A pointer to a secret in a PAM system. The value is fetched at connect time and not stored.
@@ -447,6 +566,8 @@ pub struct RdpOptions {
     pub height: u16,
     pub scale: u32,
     pub clipboard: bool,
+    /// Files that are copied here can be pasted there. The other direction always asks.
+    pub clipboard_files: bool,
     pub sound: bool,
     pub nla: bool,
     pub admin_session: bool,
@@ -454,6 +575,21 @@ pub struct RdpOptions {
     pub gateway: RdpGateway,
     /// Open in the operating system's own client instead of the built-in one.
     pub external: bool,
+    /// Fill all screens. Only the operating system's own client can do that.
+    pub all_monitors: bool,
+    /// Folders of this computer that the server may use. In a shared vault everyone has their own.
+    pub drives: Vec<Drive>,
+    pub printers: bool,
+    pub smart_card: bool,
+    pub microphone: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Drive {
+    pub name: String,
+    pub path: String,
+    pub read_only: bool,
 }
 
 impl Default for RdpOptions {
@@ -464,12 +600,18 @@ impl Default for RdpOptions {
             height: 900,
             scale: 100,
             clipboard: true,
+            clipboard_files: true,
             sound: true,
             nla: true,
             admin_session: false,
             keyboard_layout: 0,
             gateway: RdpGateway::default(),
             external: false,
+            all_monitors: false,
+            drives: Vec::new(),
+            printers: false,
+            smart_card: false,
+            microphone: false,
         }
     }
 }
@@ -602,7 +744,7 @@ pub struct Snippet {
 #[serde(rename_all = "camelCase", default)]
 pub struct KnownHost {
     pub id: String,
-    /// `ssh`, `rdp` or `vnc`.
+    /// `ssh`, `rdp` or `vnc`. `ssh-ca` is an authority that signs host keys, for all hosts that match.
     pub scheme: String,
     pub host: String,
     pub port: u16,

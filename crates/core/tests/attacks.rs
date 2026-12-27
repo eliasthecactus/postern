@@ -153,7 +153,8 @@ async fn a_locked_vault_does_nothing_for_open_sessions() {
         ("session.typePassword", json!({ "id": id })),
         ("session.input", json!({ "id": id, "events": [] })),
         ("forward.start", json!({ "id": id, "forward": forward })),
-        ("sftp.list", json!({ "id": id, "path": "" })),
+        ("files.list", json!({ "id": id, "path": "" })),
+        ("files.list", json!({ "id": null, "path": "" })),
     ] {
         let refused = rig.core.call(method, params).await.unwrap_err();
         assert_eq!(refused.code(), "locked", "{method}");

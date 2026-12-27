@@ -15,11 +15,19 @@ Everything is in one encrypted file. **Settings › Vault file** shows where, an
 | `vault.postern` | The vault |
 | `vault-backups` | Older versions of it |
 | `settings.json` | Appearance and behaviour. No secrets, except a key for [Touch ID or Windows Hello](/security#touch-id-and-windows-hello), which only this computer can use. |
-| `logs` | Session logs, if you record any |
+| `beside` | History and open tabs of this computer, encrypted |
+| `logs` | [Recordings](/guide/everyday#recordings), if you make any, encrypted |
 
 ## Backups
 
-Before saving, Postern keeps a copy of the previous version, at most one per hour, and the newest 20 of them. To go back to one, open it under **Settings › Vault file**.
+Before the vault changes, Postern keeps a copy of the previous version, at most one per hour. It keeps the last 10, one for each day of the last month, and one for each month of the last year.
+
+**Settings › Vault file › Backups** has a list of them. **Look inside** shows what is in one and is missing now, and then there are two ways back:
+
+- **Bring back what is missing** adds only that. Nothing that you have now changes.
+- **Go back to it…** replaces your own connections, credentials and the rest. The state of now becomes a backup first. Shared vaults stay as they are, because they belong to others too.
+
+A backup from before you changed the master password asks for the one from that time.
 
 They are next to the vault, so they do not help when the disk fails. Include the folder in your normal backup.
 
@@ -39,7 +47,7 @@ A JSON file with a readable header and an encrypted body.
 
 | Field | Content |
 |---|---|
-| `format`, `version` | `postern-vault`, `1`. With shared vaults or platforms it is `2`, and Postern 0.1 does not open it. |
+| `format`, `version` | `postern-vault`, `1`. With shared vaults or platforms it is `2`, and Postern 0.1 does not open it. With workspaces, recordings, SSH certificates, the new RDP options (folders, printers, smart cards, microphone, all monitors, no files over the clipboard) or a platform that uses a program it is `3`, which needs 0.4. |
 | `id`, `revision`, `savedAt` | Which vault, and which version of it |
 | `kdf` | Argon2id with its cost and salt |
 | `key` | The data key, encrypted with your master password |

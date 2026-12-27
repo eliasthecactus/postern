@@ -17,7 +17,7 @@ use postern_share::{
 use serde_json::{Value, json};
 use tokio::{sync::Notify, task::JoinHandle};
 
-pub use form::{detach, make_personal, settle, trim};
+pub use form::{detach, make_personal, relink, settle, trim};
 use link::{Fail, Link, Trust};
 
 use crate::{

@@ -34,16 +34,15 @@ for (const start = Date.now(); !report() && ended === null && Date.now() - start
 }
 const lines = report() ?? [`problem: no report${ended === null ? "" : `, the app ended with ${ended}`}`];
 await wait(Number(linger) * 1000);
-const recorded = readdirSync(logDir).map((name) => readFileSync(join(logDir, name), "utf8")).join("");
-// Once as typed, once as printed by the shell.
-const echoes = recorded.split("smoke-test").length - 1;
+const recordings = readdirSync(logDir).map((name) => readFileSync(join(logDir, name), "utf8"));
+const sealed = recordings.length > 0 && !recordings.some((text) => text.includes("smoke-test"));
 lines.push(`${second?.status === 0 ? "ok" : "problem"}: the second start hands over and ends (${second?.status})`);
 for (const [arg, code, text] of [["--version", 0, /^Postern \d/], ["--help", 0, /Usage/], ["--nonsense", 2, /no option/]]) {
   const { status, stdout, stderr } = spawnSync(resolve(binary), [arg], { encoding: "utf8", timeout: 30_000 });
   const right = status === code && text.test(stdout + stderr);
   lines.push(`${right ? "ok" : "problem"}: ${arg} ends with ${status}`);
 }
-lines.push(`${echoes >= 2 ? "ok" : "problem"}: the shell printed the text (${echoes} times in the log)`);
+lines.push(`${sealed ? "ok" : "problem"}: nobody else can read the recordings (${recordings.length} files)`);
 app.kill();
 await wait(500);
 try {

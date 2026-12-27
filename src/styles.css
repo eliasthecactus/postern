@@ -628,12 +628,14 @@ p.hint {
 .tree:focus-visible .tree-row.selected {
   box-shadow: inset 0 0 0 1px var(--amber);
 }
+.answers .chevron,
 .tree-row .chevron {
   flex: none;
   width: 14px;
   color: var(--faint);
   transition: transform 0.1s;
 }
+.answers .chevron.open,
 .tree-row .chevron.open {
   transform: rotate(90deg);
 }
@@ -984,6 +986,12 @@ fieldset:disabled .textarea,
   gap: 7px;
   color: var(--text);
 }
+.statusbar .recording {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--bad);
+}
 .statusbar .lamp {
   width: 8px;
   height: 9px;
@@ -1114,8 +1122,37 @@ fieldset:disabled .textarea,
   border-bottom: 1px solid var(--line);
   flex: none;
 }
-.files.drop::after {
-  content: "Drop to upload here";
+.file-panes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.file-panes .half {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.file-panes .half + .half {
+  border-left: 1px solid var(--line-strong);
+}
+.file-pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.file-pane .side {
+  flex: none;
+  max-width: 40%;
+  padding: 0 4px;
+  font-weight: 550;
+}
+.file-pane tr.cut {
+  opacity: 0.5;
+}
+.file-pane.drop::after {
+  content: "Drop here";
   position: absolute;
   inset: 8px;
   display: grid;
@@ -1127,13 +1164,22 @@ fieldset:disabled .textarea,
   font-weight: 600;
   pointer-events: none;
 }
+/* Without enough room the start of the path is cut off: the end says where you are. */
 .crumbs {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   min-width: 0;
   overflow: hidden;
   font-family: var(--mono);
   font-size: 12px;
+}
+.crumbs > span {
+  flex: none;
+  white-space: nowrap;
+}
+.crumbs > span:last-child {
+  margin-right: auto;
 }
 .crumbs button {
   border: 0;
@@ -1147,7 +1193,7 @@ fieldset:disabled .textarea,
   background: var(--bg-3);
   color: var(--text);
 }
-.crumbs button:last-of-type {
+.crumbs > span:last-child button {
   color: var(--text);
 }
 .file-list {
@@ -1189,6 +1235,24 @@ fieldset:disabled .textarea,
 }
 .table tr.selected td {
   background: var(--bg-4);
+}
+.table .nowrap {
+  white-space: nowrap;
+}
+.table .bad {
+  color: var(--bad);
+}
+.sync-list {
+  max-height: 38vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.sync-list td:first-child {
+  max-width: 340px;
+}
+.sync-list .more {
+  padding: 8px 10px;
 }
 .table .num {
   text-align: right;
@@ -1247,6 +1311,9 @@ dialog::backdrop {
   justify-content: flex-end;
   gap: 8px;
   padding: 16px 20px 18px;
+}
+.dialog .actions.wrap {
+  flex-wrap: wrap;
 }
 .warning {
   display: flex;
@@ -1689,6 +1756,125 @@ dialog::backdrop {
 .results button:hover,
 .results button[aria-pressed="true"] {
   background: var(--bg-4);
+}
+
+/* Bulk edit, commands on many servers, recordings */
+input[type="range"] {
+  accent-color: var(--amber);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.check input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--amber);
+}
+.bulk section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bulk section > .stack {
+  padding-left: 25px;
+}
+.hint .bad,
+svg.bad {
+  color: var(--bad);
+}
+svg.ok {
+  color: var(--ok);
+}
+.nowrap {
+  white-space: nowrap;
+}
+.servers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.servers .input {
+  width: 180px;
+}
+.servers .results {
+  max-height: 260px;
+}
+.servers .results .check {
+  padding: 6px 11px;
+  border-top: 1px solid var(--line);
+}
+.servers .results .check:first-child {
+  border-top: 0;
+}
+.servers .results .faint {
+  margin-left: auto;
+}
+.runner {
+  width: 760px;
+}
+.answers section {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.answers section[data-state="failed"] {
+  border-color: var(--bad);
+}
+.answers .row {
+  min-width: 0;
+  padding-right: 6px;
+}
+.answers button.row {
+  gap: 9px;
+  padding: 8px 10px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.answers pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 300px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  background: var(--bg-1);
+  font: 12px / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hits-list {
+  max-height: 50vh;
+  overflow: auto;
+}
+.player {
+  width: min(1100px, 94vw);
+  height: 86vh;
+}
+.player .screen-box {
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+}
+.player .speed .label {
+  display: none;
+}
+.last-tabs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: var(--bg-2);
+}
+.door > .icon {
+  flex: none;
+  color: var(--muted);
 }
 
 /* Start page and lock screen */

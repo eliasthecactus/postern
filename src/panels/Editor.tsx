@@ -1,9 +1,9 @@
-import { FileKey, Plus, Search, Trash2 } from "lucide-react";
+import { FileKey, FolderOpen, Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { call, errorOf } from "../lib/bridge";
 import { when } from "../lib/format";
 import {
-  COLORS,
+  CONSOLES,
   describeAuth,
   describeVia,
   emptyLogin,
@@ -13,7 +13,7 @@ import {
   PROTOCOLS,
   PROVIDERS,
 } from "../lib/model";
-import { pickFile } from "../lib/platform";
+import { pickFile, pickFolder } from "../lib/platform";
 import { isShareRoot, mayEdit, nameOf, shareAt } from "../lib/shares";
 import {
   attempt,
@@ -29,7 +29,19 @@ import {
 } from "../lib/store";
 import { SCHEMES } from "../lib/themes";
 import { descendants, orderAt, pathOf } from "../lib/tree";
-import type { Auth, Doc, Forward, Login, Node, PamRef, Platform, Protocol, SecretSummary, Via } from "../lib/types";
+import type {
+  Auth,
+  Doc,
+  Drive,
+  Forward,
+  Login,
+  Node,
+  PamRef,
+  Platform,
+  Protocol,
+  SecretSummary,
+  Via,
+} from "../lib/types";
 import {
   Button,
   IconButton,
@@ -43,6 +55,7 @@ import {
   TextArea,
   TextField,
 } from "../ui/kit";
+import { Colors } from "./Bulk";
 
 type Change<T> = (patch: Partial<T>) => void;
 type Section = "general" | "platform" | "login" | "route" | "options" | "tunnels" | "notes";
@@ -68,14 +81,17 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
   const locked = !!initial.id && !mayEdit(doc, initial.share);
   const part = { node, change, doc, share, locked };
   const network = PROTOCOLS[protocol].host && protocol !== "app";
-  const signsIn = !["serial", "local"].includes(protocol);
+  const signsIn = !["serial", "local", "container"].includes(protocol);
+  // Containers are reached with the program of their platform, which needs no login and no way of its own.
+  const containers = node.platform?.kind === "docker" || node.platform?.kind === "kubernetes";
+  const asks = node.platform && (PLATFORMS[node.platform.kind].urlHint || node.platform.kind === "hyperv");
   const sections: { value: Section; label: string }[] = [
     { value: "general", label: "General" },
-    ...(node.platform ? [{ value: "platform" as const, label: "Sign-in" }] : []),
-    ...(folder || signsIn
+    ...(asks ? [{ value: "platform" as const, label: "Sign-in" }] : []),
+    ...((folder && !containers) || (!folder && signsIn)
       ? [{ value: "login" as const, label: node.platform ? "Login for the machines" : "Login" }]
       : []),
-    ...(folder || network ? [{ value: "route" as const, label: "Route" }] : []),
+    ...((folder && !containers) || (!folder && network) ? [{ value: "route" as const, label: "Route" }] : []),
     ...(!folder && !["web", "app", "serial", "guacamole", "proxmox"].includes(protocol)
       ? [{ value: "options" as const, label: "Options" }]
       : []),
@@ -93,7 +109,7 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
       node.app.program ||
       (folder ? "" : PROTOCOLS[protocol].label);
     if (!name) return setError("Give this folder a name.");
-    if (node.platform && !node.platform.url.trim())
+    if (node.platform && PLATFORMS[node.platform.kind].urlHint && !node.platform.url.trim())
       return setError(`Enter the address of ${PLATFORMS[node.platform.kind].label}.`);
     const order =
       node.id && node.parent === initial.parent
@@ -213,7 +229,7 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
   );
 }
 
-type PartProps = {
+export type PartProps = {
   node: Node;
   change: Change<Node>;
   doc: Doc;
@@ -243,7 +259,7 @@ function About({ share, item }: { share: string; item: string }) {
   ) : null;
 }
 
-function General({ node, change, doc }: PartProps) {
+function General({ node, change, doc, share }: PartProps) {
   const [ports, setPorts] = useState<{ device: string; label: string }[]>([]);
   const { protocol } = node;
   useEffect(() => {
@@ -263,19 +279,17 @@ function General({ node, change, doc }: PartProps) {
   const info = PROTOCOLS[protocol];
   // Consoles exist only for what a platform reported.
   const offered = (Object.keys(PROTOCOLS) as Protocol[]).filter(
-    (p) => p !== "guacamole" && (p !== "proxmox" || platformOf(node)?.kind === "proxmox"),
+    (p) => !CONSOLES.includes(p) || p === protocol || (p === "proxmox" && platformOf(node)?.kind === "proxmox"),
   );
   return (
     <>
       {node.platform && (
         <>
-          <TextField
-            label={`Address of ${PLATFORMS[node.platform.kind].label}`}
-            mono
-            placeholder={PLATFORMS[node.platform.kind].urlHint}
-            value={node.platform.url}
-            hint={PLATFORMS[node.platform.kind].what}
-            onChange={(url) => change({ platform: { ...node.platform!, url } })}
+          <PlatformPlace
+            doc={doc}
+            share={share}
+            platform={node.platform}
+            change={(patch) => change({ platform: { ...node.platform!, ...patch } })}
           />
           <Switch
             label="Keep it up to date"
@@ -391,27 +405,7 @@ function General({ node, change, doc }: PartProps) {
         options={[{ value: "", label: "Top level" }, ...folders]}
         onChange={(parent) => change({ parent: parent || null })}
       />
-      <div className="field">
-        <span className="label">Colour</span>
-        <div className="colors">
-          <button
-            type="button"
-            aria-label="No colour"
-            aria-pressed={!node.color}
-            onClick={() => change({ color: null })}
-          />
-          {COLORS.map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-label={c}
-              aria-pressed={node.color === c}
-              style={{ "--tint": c } as React.CSSProperties}
-              onClick={() => change({ color: c })}
-            />
-          ))}
-        </div>
-      </div>
+      <Colors value={node.color} onChange={(color) => change({ color })} />
       {node.kind === "connection" && info.host && protocol !== "app" && (
         <TextField
           label="MAC address for Wake-on-LAN (optional)"
@@ -421,6 +415,82 @@ function General({ node, change, doc }: PartProps) {
           onChange={(mac) => change({ mac })}
         />
       )}
+    </>
+  );
+}
+
+/** Where a platform is: an address, or the place where its command-line program runs. */
+function PlatformPlace({
+  doc,
+  share,
+  platform,
+  change,
+}: {
+  doc: Doc;
+  share: string | null;
+  platform: Platform;
+  change: Change<Platform>;
+}) {
+  const info = PLATFORMS[platform.kind];
+  if (info.urlHint)
+    return (
+      <TextField
+        label={`Address of ${info.label}`}
+        mono
+        placeholder={info.urlHint}
+        value={platform.url}
+        hint={info.what}
+        onChange={(url) => change({ url })}
+      />
+    );
+  const servers = doc.nodes.filter((n) => n.kind === "connection" && n.protocol === "ssh" && within(share)(n));
+  return (
+    <>
+      <SelectField
+        label={`Run ${info.program} on`}
+        value={platform.runOn ?? ""}
+        options={[
+          { value: "", label: "This computer" },
+          ...(platform.runOn && !servers.some((s) => s.id === platform.runOn)
+            ? [{ value: platform.runOn, label: "Choose one" }]
+            : []),
+          ...servers.map((s) => ({ value: s.id, label: [...pathOf(doc.nodes, s), s.name].join(" / ") })),
+        ]}
+        onChange={(runOn) => change({ runOn: runOn || null })}
+        hint={`${info.what} It can also run on a server that you have saved as an SSH connection.`}
+      />
+      <div className={info.area ? "grid-2" : ""}>
+        {info.scope && (
+          <TextField
+            label={info.scope.label}
+            mono
+            placeholder={info.scope.hint}
+            value={platform.scope}
+            onChange={(scope) => change({ scope })}
+          />
+        )}
+        {info.area && (
+          <TextField
+            label={info.area.label}
+            mono
+            placeholder={info.area.hint}
+            value={platform.area}
+            onChange={(area) => change({ area })}
+          />
+        )}
+      </div>
+      <TextField
+        label="Program (optional)"
+        mono
+        placeholder={info.program}
+        value={platform.program}
+        onChange={(program) => change({ program })}
+        hint={
+          platform.kind === "docker"
+            ? "For example podman, or a full path if it is not found by itself."
+            : "A full path, if it is not found by itself."
+        }
+      />
     </>
   );
 }
@@ -521,11 +591,16 @@ export function LoginFields({
   const keys = !protocol || protocol === "ssh" || protocol === "sftp";
   const domain = !protocol || protocol === "rdp";
   const [advanced, setAdvanced] = useState(
-    login.privateKey.$secret === true || login.totp.$secret === true || login.useAgent,
+    login.privateKey.$secret === true || login.totp.$secret === true || login.useAgent || !!login.certificate,
   );
   const loadKey = async () => {
     const path = await pickFile("Choose a private key");
-    if (path) await attempt(async () => change({ privateKey: { $secret: await call<string>("key.read", { path }) } }));
+    if (!path) return;
+    await attempt(async () => {
+      // A certificate that lies next to the key belongs to it.
+      const { key, certificate } = await call<{ key: string; certificate: string | null }>("key.read", { path });
+      change({ privateKey: { $secret: key }, ...(certificate && { certificate }) });
+    });
   };
   return (
     <>
@@ -580,6 +655,7 @@ export function LoginFields({
             value={login.passphrase}
             onChange={(passphrase) => change({ passphrase })}
           />
+          <CertificateField value={login.certificate} onChange={(certificate) => change({ certificate })} />
           <Switch
             label="Offer the keys of the SSH agent"
             checked={login.useAgent}
@@ -597,17 +673,57 @@ export function LoginFields({
   );
 }
 
+type CertificateInfo = { id: string; users: string[]; until: number | null; problem: string | null };
+
+/** What an authority says about the key. It is shown at once whether it helps. */
+function CertificateField({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+  const [info, setInfo] = useState<CertificateInfo | string | null>(null);
+  useEffect(() => {
+    if (!value.trim()) return setInfo(null);
+    let over = false;
+    const timer = setTimeout(() => {
+      call<CertificateInfo>("key.certificate", { text: value })
+        .catch((e) => errorOf(e).message)
+        .then((answer) => !over && setInfo(answer));
+    }, 300);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [value]);
+  const about = () => {
+    if (!info) return "Only for servers that trust an authority instead of single keys.";
+    if (typeof info === "string") return <span className="bad">{info}</span>;
+    if (info.problem) return <span className="bad">{info.problem}</span>;
+    const users = info.users.length ? `For ${info.users.join(", ")}` : "For any user";
+    return `${users}, ${info.until ? `until ${when(info.until)}` : "without an end"}.`;
+  };
+  return (
+    <TextArea
+      label="Certificate of the key (optional)"
+      mono
+      rows={2}
+      placeholder="ssh-ed25519-cert-v01@openssh.com AAAA…"
+      value={value}
+      onChange={onChange}
+      hint={about()}
+    />
+  );
+}
+
 function PlatformSignIn({
   node,
   platform,
   change,
   ...rest
 }: Omit<PartProps, "change"> & { platform: Platform; change: Change<Platform> }) {
-  const { label } = PLATFORMS[platform.kind];
+  const { label, urlHint } = PLATFORMS[platform.kind];
   return (
     <>
       <p className="note">
-        For {label} itself. The machines get the login of the next page, so this one never goes to them.
+        {urlHint
+          ? `For ${label} itself. The machines get the login of the next page, so this one never goes to them.`
+          : "For the screens of the machines: a Windows account that may use Hyper-V on that server. On this computer itself your own account is used."}
       </p>
       <Access
         node={{ ...node, auth: platform.auth, ownAuth: platform.ownAuth }}
@@ -624,12 +740,14 @@ function PlatformSignIn({
             onChange={(apiToken) => change({ apiToken })}
           />
         )}
-        <Switch
-          label="Allow http"
-          hint="Anyone on the way can then read the password. Without this only https is used, except on this computer."
-          checked={platform.insecure}
-          onChange={(insecure) => change({ insecure })}
-        />
+        {urlHint && (
+          <Switch
+            label="Allow http"
+            hint="Anyone on the way can then read the password. Without this only https is used, except on this computer."
+            checked={platform.insecure}
+            onChange={(insecure) => change({ insecure })}
+          />
+        )}
       </fieldset>
     </>
   );
@@ -638,7 +756,7 @@ function PlatformSignIn({
 type AccessProps = PartProps & { platform?: Platform };
 
 /** In a shared vault everyone gets the same login, or uses one that only they know. */
-function Access(props: AccessProps) {
+export function Access(props: AccessProps) {
   const { node, change, doc, share, locked } = props;
   if (!share) return <LoginChoice {...props} path="auth" />;
   const own = node.ownAuth;
@@ -693,7 +811,7 @@ function LoginChoice({ node, change, doc, share, platform, path: field }: Access
     { value: "inline", label: "Only for this entry" },
     { value: "prompt", label: "Ask every time" },
     { value: "none", label: "No login" },
-  ].filter(({ value }) => !platform || !["inherit", "none"].includes(value)) as {
+  ].filter(({ value }) => !platform || (value !== "inherit" && (value !== "none" || platform.kind === "hyperv"))) as {
     value: Auth["mode"];
     label: string;
   }[];
@@ -886,7 +1004,13 @@ export function PamFields({
         mono
         placeholder={info?.idHint}
         value={secret.secretId}
-        hint={secret.label ? `Selected: ${secret.label}` : undefined}
+        hint={
+          secret.label
+            ? `Selected: ${secret.label}`
+            : provider?.kind === "hashicorpVault"
+              ? "For SSH certificates enter ssh-sign:mount/role/user. Each connection then gets a fresh key that Vault signs."
+              : undefined
+        }
         onChange={(secretId) => change({ secretId, label: "" })}
       />
       <div className="grid-2">
@@ -914,7 +1038,7 @@ export function PamFields({
 
 // Route
 
-function Route({ node, change, doc, share }: PartProps) {
+export function Route({ node, change, doc, share }: PartProps) {
   const { via } = node;
   const source = inheritedFrom(doc, node, "via");
   const jumps = doc.nodes.filter(
@@ -1014,11 +1138,124 @@ const LAYOUTS = [
   { value: "1045", label: "Polish" },
 ];
 
+type RdpProps = { rdp: Node["rdp"]; change: Change<Node["rdp"]> };
+
+const SharedClipboard = ({ rdp, change }: RdpProps) => (
+  <>
+    <Switch
+      label="Share the clipboard"
+      hint="Text and pictures in both directions. The server can read what you had copied when you last clicked into its desktop, but never a password copied from Postern."
+      checked={rdp.clipboard}
+      onChange={(clipboard) => change({ clipboard })}
+    />
+    {rdp.clipboard && (
+      <Switch
+        label="Files too"
+        hint="Copy files here and paste them there. What was copied there is fetched only when you ask for it."
+        checked={rdp.clipboardFiles}
+        onChange={(clipboardFiles) => change({ clipboardFiles })}
+      />
+    )}
+  </>
+);
+
+/** What a remote desktop may use of this computer. */
+function SharedDevices({ rdp, change }: RdpProps) {
+  const { drives } = rdp;
+  const windows = useStore((s) => s.status?.platform === "windows");
+  const set = (at: number, patch: Partial<Drive>) =>
+    change({ drives: drives.map((d, i) => (i === at ? { ...d, ...patch } : d)) });
+  const add = async () => {
+    const path = await pickFolder("Share this folder with the remote desktop");
+    if (path)
+      change({ drives: [...drives, { name: path.split(/[\\/]/).filter(Boolean).pop() ?? "", path, readOnly: false }] });
+  };
+  return (
+    <>
+      <Switch label="Play sound" checked={rdp.sound} onChange={(sound) => change({ sound })} />
+      <Switch
+        label="Let it use the microphone"
+        hint="The server can listen for as long as you are connected."
+        checked={rdp.microphone}
+        onChange={(microphone) => change({ microphone })}
+      />
+      <div className="field">
+        <span className="label">Shared folders</span>
+        {drives.map((d, i) => (
+          <div key={i} className="box">
+            <div className="row">
+              <FolderOpen size={15} className="icon" />
+              <span className="grow mono ellipsis" title={d.path}>
+                {d.path}
+              </span>
+              <IconButton
+                label={`Stop sharing ${d.name || d.path}`}
+                onClick={() => change({ drives: drives.filter((_, x) => x !== i) })}
+              >
+                <Trash2 size={15} />
+              </IconButton>
+            </div>
+            <TextField label="Name on the remote desktop" value={d.name} onChange={(name) => set(i, { name })} />
+            <Switch
+              label="Read only"
+              hint="Otherwise everything that runs on the server can change and delete the files in it."
+              checked={d.readOnly}
+              onChange={(readOnly) => set(i, { readOnly })}
+            />
+          </div>
+        ))}
+        <div>
+          <Button onClick={() => void add()}>
+            <Plus size={14} />
+            Share a folder
+          </Button>
+        </div>
+      </div>
+      <Switch
+        label="Print here"
+        hint={
+          windows
+            ? "The server can use the printers of this computer."
+            : "The server gets a printer that prints on the default one of this computer."
+        }
+        checked={rdp.printers}
+        onChange={(printers) => change({ printers })}
+      />
+      {(windows || rdp.smartCard) && (
+        <Switch
+          label="Use the smart cards of this computer"
+          hint="On Windows only."
+          checked={rdp.smartCard}
+          onChange={(smartCard) => change({ smartCard })}
+        />
+      )}
+    </>
+  );
+}
+
 function Options({ node, change, doc, share }: PartProps) {
   const ssh = (patch: Partial<Node["ssh"]>) => change({ ssh: { ...node.ssh, ...patch } });
   const rdp = (patch: Partial<Node["rdp"]>) => change({ rdp: { ...node.rdp, ...patch } });
   const vnc = (patch: Partial<Node["vnc"]>) => change({ vnc: { ...node.vnc, ...patch } });
+  const readable = useStore((s) => !!s.settings?.logsReadable);
   const terminal = (patch: Partial<Node["terminal"]>) => change({ terminal: { ...node.terminal, ...patch } });
+  if (node.protocol === "hyperv")
+    return (
+      <>
+        <p className="note">
+          These count for an enhanced session. The plain screen of a machine shows its picture and takes keys and
+          clicks.
+        </p>
+        <SharedClipboard rdp={node.rdp} change={rdp} />
+        <SharedDevices rdp={node.rdp} change={rdp} />
+        <SelectField
+          label="Keyboard layout"
+          value={String(node.rdp.keyboardLayout)}
+          options={LAYOUTS}
+          onChange={(v) => rdp({ keyboardLayout: Number(v) })}
+        />
+      </>
+    );
   if (node.protocol === "rdp") {
     const { gateway } = node.rdp;
     const gate = (patch: Partial<typeof gateway>) => rdp({ gateway: { ...gateway, ...patch } });
@@ -1047,13 +1284,8 @@ function Options({ node, change, doc, share }: PartProps) {
             />
           </div>
         )}
-        <Switch
-          label="Share the clipboard"
-          hint="Text in both directions. The server can read what you had copied when you last clicked into its desktop, but never a password copied from Postern."
-          checked={node.rdp.clipboard}
-          onChange={(clipboard) => rdp({ clipboard })}
-        />
-        <Switch label="Play sound" checked={node.rdp.sound} onChange={(sound) => rdp({ sound })} />
+        <SharedClipboard rdp={node.rdp} change={rdp} />
+        <SharedDevices rdp={node.rdp} change={rdp} />
         <Switch
           label="Network Level Authentication"
           hint="Signs in before the desktop is shown. Turn it off only for servers that do not know it."
@@ -1102,6 +1334,13 @@ function Options({ node, change, doc, share }: PartProps) {
           checked={node.rdp.external}
           onChange={(external) => rdp({ external })}
         />
+        {node.rdp.external && (
+          <Switch
+            label="Use all monitors"
+            checked={node.rdp.allMonitors}
+            onChange={(allMonitors) => rdp({ allMonitors })}
+          />
+        )}
       </>
     );
   }
@@ -1204,8 +1443,12 @@ function Options({ node, change, doc, share }: PartProps) {
             onChange={(term) => terminal({ term })}
           />
           <Switch
-            label="Record the output to a file"
-            hint="Everything the server prints ends up in a plain text log on this computer."
+            label="Record the output"
+            hint={
+              readable
+                ? "Everything the server prints ends up in a plain text file on this computer."
+                : "Everything the server prints ends up in an encrypted file. You find and play it under Recordings."
+            }
             checked={node.terminal.logSession}
             onChange={(logSession) => terminal({ logSession })}
           />

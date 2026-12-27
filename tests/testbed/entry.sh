@@ -84,6 +84,31 @@ KbdInteractiveAuthentication no
 PidFile none
 CONF
 
+  # 2204: takes only certificates that OpenBao has signed, and shows one itself.
+  ssh-keygen -q -t ed25519 -N '' -C 'host authority' -f /etc/tb/host_ca
+  ssh-keygen -q -s /etc/tb/host_ca -I testbed -h -n 127.0.0.1,localhost,testbed /etc/tb/ed25519.pub
+  cat > /etc/tb/sshd_cert <<'CONF'
+Port 2204
+HostKey /etc/tb/ed25519
+HostCertificate /etc/tb/ed25519-cert.pub
+TrustedUserCAKeys /etc/tb/user_ca.pub
+AuthorizedKeysFile none
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PidFile none
+CONF
+
+  # Files that belong to someone else, in a folder where demo may write.
+  mkdir -p /srv/shared
+  echo open > /srv/shared/open.txt
+  echo closed > /srv/shared/closed.txt
+  echo target > /srv/target.txt
+  ln -s /srv/target.txt /srv/shared/link.txt
+  chown otp:demo /srv/shared /srv/shared/open.txt
+  chmod 775 /srv/shared
+  chmod 664 /srv/shared/open.txt
+  chmod 666 /srv/target.txt
+
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=testbed \
     -keyout /etc/tb/tls.key -out /etc/tb/tls.crt 2>/dev/null
   chmod 644 /etc/tb/tls.key
@@ -157,7 +182,14 @@ run() {
   export BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN=root-token
   bao kv put -mount=secret servers/web username=demo password=demo-pass >/dev/null
   bao auth enable userpass >/dev/null
-  echo 'path "secret/*" { capabilities = ["read", "list"] }' | bao policy write reader - >/dev/null
+  bao secrets enable ssh >/dev/null
+  bao write ssh/config/ca generate_signing_key=true >/dev/null
+  echo '{ "key_type": "ca", "allow_user_certificates": true, "allowed_users": "demo", "default_extensions": { "permit-pty": "" }, "ttl": "5m" }' \
+    | bao write ssh/roles/demo - >/dev/null
+  bao read -field=public_key ssh/config/ca > /etc/tb/user_ca.pub
+  /usr/sbin/sshd.pam -f /etc/tb/sshd_cert -E /var/log/sshd_cert.log
+  echo 'path "secret/*" { capabilities = ["read", "list"] } path "ssh/sign/demo" { capabilities = ["update"] }' \
+    | bao policy write reader - >/dev/null
   bao write auth/userpass/users/alice password=alice-pass policies=reader >/dev/null
   echo ready
   wait

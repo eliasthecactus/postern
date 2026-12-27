@@ -79,11 +79,24 @@ impl Kdf {
 }
 
 pub fn seal(key: &Key, plain: &[u8], aad: &[u8]) -> Result<Sealed> {
+    let raw = seal_raw(key, plain, aad)?;
+    let (nonce, data) = raw.split_at(24);
+    Ok(Sealed { nonce: B64.encode(nonce), data: B64.encode(data) })
+}
+
+/// The nonce, and right after it the data.
+pub fn seal_raw(key: &Key, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     let nonce = random::<24>()?;
     let data = XChaCha20Poly1305::new((&**key).into())
         .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad })
         .map_err(|_| Error::Internal("Encryption failed.".into()))?;
-    Ok(Sealed { nonce: B64.encode(nonce), data: B64.encode(data) })
+    Ok([nonce.as_slice(), &data].concat())
+}
+
+pub fn open_raw(key: &Key, raw: &[u8], aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (nonce, data) = raw.split_first_chunk::<24>()?;
+    let plain = XChaCha20Poly1305::new((&**key).into()).decrypt(&XNonce::from(*nonce), Payload { msg: data, aad });
+    plain.ok().map(Zeroizing::new)
 }
 
 /// `None` means the key is wrong or the data was changed; the two cannot be told apart.

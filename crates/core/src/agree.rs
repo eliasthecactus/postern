@@ -49,8 +49,9 @@ fn stored(auth: &Auth) -> bool {
     matches!(auth, Auth::Inline { .. } | Auth::Saved { .. } | Auth::Pam { .. })
 }
 
-fn is_console(protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Guacamole | Protocol::Proxmox)
+pub(crate) fn is_console(protocol: Protocol) -> bool {
+    use Protocol::{Container, Guacamole, Hyperv, Proxmox};
+    matches!(protocol, Guacamole | Proxmox | Container | Hyperv)
 }
 
 /// Text from others, so that a line break in it does not look like a line of ours.
@@ -205,6 +206,14 @@ impl<'a> Book<'a> {
                 needed = true;
             }
         }
+        if node.protocol == Protocol::Rdp && !node.rdp.drives.is_empty() {
+            needed = true;
+            facts["drives"] = json!(node.rdp.drives);
+            for drive in &node.rdp.drives {
+                let how = if drive.read_only { "read" } else { "read and change" };
+                detail.push(format!("The server may {how} your folder {}", plain(&drive.path)));
+            }
+        }
         if node.protocol == Protocol::Ssh {
             let ssh = &node.ssh;
             let command = ssh.startup_command.trim();
@@ -271,9 +280,42 @@ impl<'a> Book<'a> {
         })
     }
 
+    /// Running the program of a shared platform, with the sign-in that it has.
+    fn tool(&self, folder: &Node, platform: &Platform) -> Matter<'a> {
+        let server = platform.run_on.as_deref().map(|id| match self.nodes.get(id) {
+            Some(server) => (format!("{}:{}", server.host, server.port_or_default()), self.route(server, 0)),
+            None => (id.to_owned(), Vec::new()),
+        });
+        let mut detail = vec![match &server {
+            None => "Runs on: this computer, as you".to_owned(),
+            Some((server, _)) => format!("Runs on: {}", plain(server)),
+        }];
+        let usual = platform.program.trim().is_empty();
+        detail.push(format!("Program: {}", if usual { "the usual one".into() } else { plain(&platform.program) }));
+        for (what, value) in [("Works on", &platform.scope), ("Part of it", &platform.area)] {
+            if !value.trim().is_empty() {
+                detail.push(format!("{what}: {}", plain(value)));
+            }
+        }
+        Matter {
+            subject: format!("{}/platform", folder.id),
+            facts: json!({ "tool": [platform.kind, platform.program, platform.scope, platform.area], "on": server }),
+            login: None,
+            title: format!("Run a program for {}?", plain(&folder.name)),
+            message:
+                "Others can change this folder of a shared vault. Its program works with the rights that you have \
+                      there. You are asked once, and again after a change."
+                    .into(),
+            detail,
+        }
+    }
+
     /// Signing in to a shared platform.
     fn platform(&self, folder: &'a Node) -> Option<Matter<'a>> {
         let platform = folder.platform.as_ref().filter(|_| folder.share.is_some())?;
+        if platform.kind.runs_commands() {
+            return Some(self.tool(folder, platform));
+        }
         let (auth, mine) = (platform.login(), platform.own_auth.as_ref().is_some_and(stored));
         let (fact, line) = self.who(Some(auth), mine)?;
         let (mut facts, mut detail) = self.platform_facts(folder, platform);
@@ -339,7 +381,12 @@ impl Core {
                         title: m.title,
                         message: m.message,
                         detail: m.detail.join("\n"),
-                        confirm: if platform { "Sign in" } else { "Connect" }.into(),
+                        confirm: match platform {
+                            true if node.platform.as_ref().is_some_and(|p| p.kind.runs_commands()) => "Run it",
+                            true => "Sign in",
+                            false => "Connect",
+                        }
+                        .into(),
                     };
                     (!known).then_some((m.subject, digest, prompt))
                 }))

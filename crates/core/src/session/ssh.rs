@@ -12,7 +12,7 @@ use russh::{
     client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse as Kbd, Msg},
     kex,
     keys::{
-        Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+        Algorithm, EcdsaCurve, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
         agent::{AgentIdentity, client::AgentClient},
     },
     mac,
@@ -20,7 +20,7 @@ use russh::{
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::{Input, Session, forward};
+use super::{Input, Session, cert, forward};
 use crate::{
     error::{Error, Result},
     model::*,
@@ -96,9 +96,16 @@ impl client::Handler for Client {
     type Error = Error;
 
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool> {
-        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
-            return Err(Error::HostKey("The server showed a host certificate, which is not supported.".into()));
-        };
+        let mut problem = String::new();
+        if let PublicKeyOrCertificate::Certificate(certificate) = key {
+            let trusted = self.core.authorities(&self.host)?;
+            match cert::check_host(certificate, crate::net::bare(&self.host), &trusted) {
+                Ok(()) => return Ok(true),
+                // Without a good certificate, its key is one like any other.
+                Err(e) => problem = e,
+            }
+        }
+        let key = key.public_key();
         let seen = KnownHost {
             scheme: "ssh".into(),
             host: self.host.clone(),
@@ -107,7 +114,7 @@ impl client::Handler for Client {
             fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
             ..KnownHost::default()
         };
-        self.core.verify_identity(seen, self.session.as_deref(), "").await.map(|()| true)
+        self.core.verify_identity(seen, self.session.as_deref(), &problem).await.map(|()| true)
     }
 
     async fn auth_banner(&mut self, banner: &str, _: &mut client::Session) -> Result<()> {
@@ -184,8 +191,21 @@ async fn agent() -> Result<Agent> {
     }
 }
 
-fn preferences(options: &SshOptions, pinned: &[KnownHost]) -> Preferred {
+fn preferences(options: &SshOptions, pinned: &[KnownHost], certificates: bool) -> Preferred {
     let mut preferred = Preferred::default();
+    if certificates {
+        // Servers show one only if they are asked, and that only makes sense if an authority is trusted.
+        let rsa = |hash| Algorithm::Rsa { hash: Some(hash) };
+        let curve = |curve| Algorithm::Ecdsa { curve };
+        preferred.host_key_certificates = Cow::Owned(vec![
+            Algorithm::Ed25519,
+            curve(EcdsaCurve::NistP256),
+            curve(EcdsaCurve::NistP384),
+            curve(EcdsaCurve::NistP521),
+            rsa(HashAlg::Sha512),
+            rsa(HashAlg::Sha256),
+        ]);
+    }
     let mut keys: Vec<Algorithm> = preferred.key.to_vec();
     if !options.legacy_algorithms {
         // SHA-1 signatures are forgeable.
@@ -252,7 +272,8 @@ impl Core {
         let remote = RemoteForwards::default();
         let mut config = client::Config::default();
         config.client_id = russh::SshId::Standard(concat!("SSH-2.0-Postern_", env!("CARGO_PKG_VERSION")).into());
-        config.preferred = preferences(&node.ssh, &self.pinned("ssh", &node.host, port)?);
+        config.preferred =
+            preferences(&node.ssh, &self.pinned("ssh", &node.host, port)?, !self.authorities(&node.host)?.is_empty());
         config.keepalive_interval =
             (node.ssh.keepalive_seconds > 0).then(|| Duration::from_secs(node.ssh.keepalive_seconds.into()));
         config.nodelay = true;
@@ -316,14 +337,30 @@ impl Core {
             AuthResult::Failure { remaining_methods, .. } => remaining_methods,
         };
         let mut tried: Vec<&str> = Vec::new();
+        let mut hint = String::new();
 
         if methods.contains(&MethodKind::PublicKey) {
             let rsa_hash = handle.best_supported_rsa_hash().await?.flatten();
             let rsa_hash = rsa_hash.or((!node.ssh.legacy_algorithms).then_some(HashAlg::Sha256));
+            let mut certificate = match login.certificate.trim() {
+                "" => None,
+                text => Some(cert::parse(text)?),
+            };
             if let Some(text) = login.private_key.some() {
+                let key = Arc::new(self.decode_key(text, &login.passphrase, node, session).await?);
+                let problem = certificate.as_ref().and_then(|c| cert::problem(c, Some(&key)));
+                if let Some(problem) = problem {
+                    hint = format!(" {problem}");
+                } else if let Some(certificate) = certificate.take() {
+                    tried.push("certificate");
+                    let key = PrivateKeyWithHashAlg::new(key.clone(), rsa_hash);
+                    let result = handle.authenticate_openssh_cert(user, key, certificate).await?;
+                    if accepted(result, &mut methods) {
+                        return Ok(Secret::default());
+                    }
+                }
                 tried.push("private key");
-                let key = self.decode_key(text, &login.passphrase, node, session).await?;
-                let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
+                let key = PrivateKeyWithHashAlg::new(key, rsa_hash);
                 if accepted(handle.authenticate_publickey(user, key).await?, &mut methods) {
                     return Ok(Secret::default());
                 }
@@ -333,13 +370,41 @@ impl Core {
                 match agent().await {
                     Ok(mut agent) => {
                         tried.push("SSH agent");
-                        let identities = agent.request_identities().await.unwrap_or_default();
+                        let mut identities = agent.request_identities().await.unwrap_or_default();
+                        // An agent offers a certificate next to its key. The server was told to trust the certificate.
+                        identities.sort_by_key(|i| !matches!(i, AgentIdentity::Certificate { .. }));
+                        // The key of our own certificate can be in the agent, or on a token behind it.
+                        let ours = certificate.take().filter(|_| login.private_key.is_empty());
+                        let ours =
+                            ours.map(|certificate| AgentIdentity::Certificate { certificate, comment: String::new() });
                         // Servers hang up after a handful of refused keys.
-                        for identity in identities.into_iter().take(5) {
-                            let AgentIdentity::PublicKey { key, .. } = identity else { continue };
-                            let hash = key.algorithm().is_rsa().then_some(rsa_hash).flatten();
-                            let result = handle.authenticate_publickey_with(user, key, hash, &mut agent).await;
-                            let result = result.map_err(|e| Error::Auth(format!("SSH agent: {e}")))?;
+                        for identity in ours.into_iter().chain(identities).take(5) {
+                            let hash = |algorithm: Algorithm| algorithm.is_rsa().then_some(rsa_hash).flatten();
+                            let result = match identity {
+                                AgentIdentity::PublicKey { key, .. } => {
+                                    let hash = hash(key.algorithm());
+                                    handle.authenticate_publickey_with(user, key, hash, &mut agent).await
+                                }
+                                AgentIdentity::Certificate { certificate, .. } => {
+                                    if let Some(problem) = cert::problem(&certificate, None) {
+                                        hint = format!(" {problem}");
+                                        continue;
+                                    }
+                                    let hash = hash(certificate.algorithm());
+                                    handle.authenticate_certificate_with(user, certificate, hash, &mut agent).await
+                                }
+                            };
+                            let result = match result {
+                                Ok(result) => result,
+                                Err(e) if handle.is_closed() => return Err(Error::Auth(format!("SSH agent: {e}"))),
+                                // The next key may be the one that is at hand.
+                                Err(_) => {
+                                    hint = " The SSH agent could not sign with a key that this server accepts. If the \
+                                            key is on a YubiKey or another token, plug it in and touch it when it blinks."
+                                        .into();
+                                    continue;
+                                }
+                            };
                             if accepted(result, &mut methods) {
                                 return Ok(Secret::default());
                             }
@@ -391,7 +456,7 @@ impl Core {
         let tried = if tried.is_empty() { "nothing usable".to_owned() } else { tried.join(", ") };
         let wanted: Vec<&str> = methods.iter().map(Into::into).collect();
         Err(Error::Auth(format!(
-            "{} refused the sign-in for {user}. Tried: {tried}. The server accepts: {}.",
+            "{} refused the sign-in for {user}. Tried: {tried}. The server accepts: {}.{hint}",
             node.host,
             wanted.join(", ")
         )))
@@ -474,6 +539,14 @@ impl Core {
         let mut passphrase = passphrase.clone();
         for _ in 0..3 {
             match russh::keys::decode_secret_key(text, passphrase.some()) {
+                Ok(key) if matches!(key.algorithm(), Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256) => {
+                    return Err(Error::Auth(
+                        "This private key is on a security key such as a YubiKey, and the file only points to it. Add it \
+                         to the SSH agent with ssh-add, remove it from the login, and turn on \"Offer the keys of the \
+                         SSH agent\"."
+                            .into(),
+                    ));
+                }
                 Ok(key) => return Ok(key),
                 Err(e) => {
                     let encrypted = matches!(e, russh::keys::Error::KeyIsEncrypted)
@@ -519,7 +592,7 @@ pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, rx: mpsc::Rece
     let _ = session.ssh.set(conn.clone());
     let view = session.request.view.as_deref();
     if view == Some("sftp") || session.node.protocol == Protocol::Sftp {
-        super::sftp::start(session, &conn).await?;
+        super::files::start(session, &conn).await?;
         session.connected(core, &conn.username);
         return wait_closed(session, &conn).await;
     }
@@ -532,7 +605,7 @@ pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, rx: mpsc::Rece
         session.connected(core, &conn.username);
         return wait_closed(session, &conn).await;
     }
-    shell(core, session, &conn, rx).await
+    shell(core, session, &conn, rx, None).await
 }
 
 async fn wait_closed(session: &Session, conn: &SshConn) -> Result<()> {
@@ -547,7 +620,14 @@ async fn wait_closed(session: &Session, conn: &SshConn) -> Result<()> {
     }
 }
 
-async fn shell(core: &Arc<Core>, session: &Arc<Session>, conn: &SshConn, mut rx: mpsc::Receiver<Input>) -> Result<()> {
+/// A shell, or a single command in a terminal.
+pub(crate) async fn shell(
+    core: &Arc<Core>,
+    session: &Arc<Session>,
+    conn: &SshConn,
+    mut rx: mpsc::Receiver<Input>,
+    command: Option<String>,
+) -> Result<()> {
     let channel = conn.open_channel().await?;
     let options = &session.node.ssh;
     if options.agent_forwarding {
@@ -556,7 +636,10 @@ async fn shell(core: &Arc<Core>, session: &Arc<Session>, conn: &SshConn, mut rx:
     let term = if session.node.terminal.term.is_empty() { "xterm-256color" } else { &session.node.terminal.term };
     let (cols, rows) = (session.request.cols.max(1), session.request.rows.max(1));
     channel.request_pty(false, term, cols, rows, 0, 0, &[]).await?;
-    channel.request_shell(true).await?;
+    match command {
+        Some(command) => channel.exec(true, command).await?,
+        None => channel.request_shell(true).await?,
+    }
     session.connected(core, &conn.username);
     let (mut reader, writer) = channel.split();
     if !options.startup_command.trim().is_empty() {

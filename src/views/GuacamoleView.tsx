@@ -2,7 +2,7 @@ import Guacamole from "guacamole-common-js";
 import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { shortcut } from "../lib/keys";
-import { handles, ui, type View } from "../lib/store";
+import { attempt, handles, ui, type View } from "../lib/store";
 import { Button, SecretField, TextField } from "../ui/kit";
 import { APP_KEYS } from "./RdpView";
 import { useSession } from "./useSession";
@@ -11,6 +11,8 @@ const CONTROL = 0xffe3;
 const ALT = 0xffe9;
 const DELETE = 0xffff;
 const RETURN = 0xff0d;
+const C = 0x63;
+const V = 0x76;
 /** Meta and Super, left and right. */
 const COMMAND = [0xffe7, 0xffe8, 0xffeb, 0xffec];
 
@@ -46,6 +48,14 @@ export function GuacamoleView({ view }: { view: View }) {
     const { clientWidth, clientHeight } = box.current;
     const room = Math.min(clientWidth / display.getWidth(), clientHeight / display.getHeight());
     display.scale(Math.min(room, 1));
+  };
+
+  /** Puts text onto the clipboard over there. */
+  const offer = (text: string) => {
+    if (!client.current) return;
+    const writer = new Guacamole.StringWriter(client.current.createClipboardStream("text/plain"));
+    writer.sendText(text);
+    writer.sendEnd();
   };
 
   const [asked, setAsked] = useState<string[]>([]);
@@ -109,6 +119,11 @@ export function GuacamoleView({ view }: { view: View }) {
       client.current?.sendKeyEvent(1, keysym);
       client.current?.sendKeyEvent(0, keysym);
     };
+    const chord = (keysym: number) => {
+      client.current?.sendKeyEvent(1, CONTROL);
+      press(keysym);
+      client.current?.sendKeyEvent(0, CONTROL);
+    };
     const translate = (keysym: number) => (ui().commandAsControl && COMMAND.includes(keysym) ? CONTROL : keysym);
     const keyboard = new Guacamole.Keyboard(target);
     keyboard.onkeydown = (keysym) => {
@@ -137,6 +152,16 @@ export function GuacamoleView({ view }: { view: View }) {
           const code = c.codePointAt(0)!;
           press(c === "\n" ? RETURN : code < 0x100 ? code : 0x01000000 + code);
         }
+      },
+      copy: () => {
+        chord(C);
+        target.focus();
+      },
+      paste: async () => {
+        const text = await attempt(() => call<string>("clipboard.read"));
+        if (text) offer(text);
+        chord(V);
+        target.focus();
       },
       keys: () => {
         for (const key of [CONTROL, ALT, DELETE]) client.current?.sendKeyEvent(1, key);
@@ -180,12 +205,7 @@ export function GuacamoleView({ view }: { view: View }) {
         }}
         onFocus={() => {
           void call<string>("clipboard.read", { share: true })
-            .then((text) => {
-              if (!text || !client.current) return;
-              const writer = new Guacamole.StringWriter(client.current.createClipboardStream("text/plain"));
-              writer.sendText(text);
-              writer.sendEnd();
-            })
+            .then((text) => text && offer(text))
             .catch(() => {});
         }}
       />

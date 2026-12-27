@@ -118,6 +118,9 @@
     const scale = canvas ? canvas.width / canvas.clientWidth : 0;
     const right = !canvas || Math.abs(scale - devicePixelRatio) < 0.05;
     log.push(`${right ? "ok" : "problem"}: terminal drawn at scale ${scale.toFixed(2)} on a ${devicePixelRatio} screen`);
+
+    const { hits } = await rpc("recording.search", { text: "smoke-test" });
+    log.push(`${hits.length ? "ok" : "problem"}: the recording has the text (${hits.length} lines)`);
     log.push("done");
   } catch (e) {
     log.push(`problem: ${e.message ?? JSON.stringify(e)}`, `page: ${document.body.innerText.slice(0, 400)}`);

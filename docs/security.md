@@ -22,7 +22,9 @@ Changing the master password creates a new key and encrypts everything again. Ol
 - **Locking** happens after 15 minutes, when you want, and wipes the key. Open sessions go on, but take no input and give out nothing that is stored. They belong to the locked vault: when another one is opened, they end. The same happens when the master password was changed on another computer in the meantime. [Without a vault](/guide/everyday#without-a-vault) there is no password, and so no lock.
 - **Copied passwords** leave the clipboard after 30 seconds, and are never offered to a remote desktop.
 - **Pasted text** loses its control characters, so nothing hidden in it can run by itself.
-- **Programs** in a connection start only after you agreed to that exact command.
+- **Programs** in a connection start only after you agreed to that exact command. The same goes for a program that you enter for a platform, and for your own editor.
+- **History, open tabs and recordings** are in files of their own, encrypted with a key that is in the vault. A session can go on recording while Postern is locked, but older recordings stay closed.
+- **What you delete** stays in the vault for 30 days, encrypted. **Empty the trash** removes it at once, but not from the [backups](/vault-file#backups).
 
 ## Without the master password
 
@@ -52,13 +54,19 @@ To limit the damage, Postern types it only within 15 seconds after you pressed E
 
 ## On the way to a server
 
-- **SSH**: Postern remembers the key of each server. A new one has to be confirmed, a changed one stops the connection with a warning.
+- **SSH**: Postern remembers the key of each server. A new one has to be confirmed, a changed one stops the connection with a warning. An [authority](/connect/ssh#certificates) that you trust can vouch for the hosts you name, and for no others.
 - **RDP**: always inside TLS. The certificate has to be valid for your computer, or be confirmed once.
 - **VNC**: depends on the server, see [VNC](/connect/vnc#how-secure-is-it). Once a server has shown a certificate, nothing less is accepted from it.
 - **PAM systems**: HTTPS with a valid certificate, without exceptions and without following redirects.
 - **Telnet** has no protection at all.
 
 Questions that come from a server are marked as such.
+
+## What a remote desktop gets
+
+- **The clipboard** as it was when you last clicked into the desktop, never a password from the vault.
+- **Folders, printers, microphone and smart cards** only after you turned them on. A shared folder cannot be left through a link inside it.
+- **Files that were copied there** are fetched only when you ask for them. Their names are cleaned up, so none can end up outside the folder you chose.
 
 ## Links from a website
 
@@ -84,7 +92,7 @@ Postern cannot protect you from:
 - **A weak master password.** It can be tried as often as somebody likes, once they have the file.
 - **A server you signed in to.** It gets the password, and with agent forwarding it can use your keys.
 - **Someone you share a password with.** Whoever can use it can also read it.
-- **Session logs**, which are plain text files.
+- **Recordings as plain text**, and readable copies of them, if you choose to have those.
 
 ## Privacy
 

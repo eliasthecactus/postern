@@ -48,9 +48,12 @@ num-bigint = "0.5"
 # Protocols
 russh = { version = "0.67", features = ["cipher-3des"] }
 russh-sftp = "4"
-ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "clipboard", "gateway"] }
+ironrdp-client = { version = "0.3", default-features = false, features = ["rustls", "clipboard", "gateway", "rdpdr", "smartcard", "vmconnect"] }
 ironrdp-cliprdr = "0.10"
 ironrdp-core = { version = "0.3", features = ["alloc"] }
+ironrdp-rdpdr = "0.10"
+ironrdp-rdpdr-native = "0.10"
+ironrdp-svc = "0.11"
 ironrdp-pdu = "0.12"
 ironrdp-input = "0.10"
 ironrdp-tls = { version = "0.3", features = ["rustls"] }
@@ -69,11 +72,12 @@ http-body-util = "0.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Desktop integration
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 dirs = "7"
 quick-xml = "0.43"
 csv = "1"
+trash = "5"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

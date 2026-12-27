@@ -104,7 +104,7 @@ fn plan(doc: &Document, platform: &str, found: &Listing) -> Plan {
         plan.save.push(node);
     }
     // An account that lost its rights sees an empty list. That is no reason to throw everything away.
-    if !machines.is_empty() {
+    if !machines.is_empty() || found.sure {
         let unsure = |id: &str| found.silent.iter().any(|part| id.starts_with(part));
         let gone = known.iter().filter(|(id, _)| !ids.contains_key(*id) && !unsure(id));
         plan.remove = gone.map(|(_, n)| n.id.clone()).collect();
@@ -234,7 +234,7 @@ mod tests {
 
     fn apply_without(doc: &mut Document, machines: &[Machine], silent: &[&str]) -> (usize, usize) {
         let silent = silent.iter().map(|s| (*s).to_owned()).collect();
-        let plan = plan(doc, "p", &Listing { machines: machines.to_vec(), silent });
+        let plan = plan(doc, "p", &Listing { machines: machines.to_vec(), silent, sure: false });
         let result = (plan.save.len(), plan.remove.len());
         carry_out(doc, plan);
         result

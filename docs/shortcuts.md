@@ -28,3 +28,14 @@ On Windows and Linux they use <kbd>Ctrl</kbd><kbd>Shift</kbd>, so that every pla
 | <kbd>Enter</kbd> | Connect |
 | <kbd>F2</kbd> | Edit |
 | <kbd>Delete</kbd> | Delete, after a question |
+| <kbd>⌘C</kbd> <kbd>⌘V</kbd>, or <kbd>Ctrl+C</kbd> <kbd>V</kbd> | Copy and paste entries, or a list of addresses |
+| <kbd>⌘A</kbd>, or <kbd>Ctrl+A</kbd> | Select all |
+
+## In the file browser
+
+| Key | |
+|---|---|
+| <kbd>⌘C</kbd> <kbd>⌘X</kbd> <kbd>⌘V</kbd>, or <kbd>Ctrl+C</kbd> <kbd>X</kbd> <kbd>V</kbd> | Copy, cut and paste files, also between servers |
+| <kbd>Enter</kbd> | Open |
+| <kbd>F2</kbd> | Rename |
+| <kbd>Delete</kbd> | Delete, after a question |

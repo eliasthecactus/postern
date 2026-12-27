@@ -64,14 +64,19 @@ export function onFullscreen(handler: (full: boolean) => void) {
 
 /** Files dragged in from the desktop. Returns a function that stops listening. */
 export function onFileDrop(
-  handler: (event: { type: "over" | "leave" } | { type: "drop"; paths: string[]; x: number; y: number }) => void,
+  handler: (
+    event:
+      | { type: "leave" }
+      | { type: "over"; x: number; y: number }
+      | { type: "drop"; paths: string[]; x: number; y: number },
+  ) => void,
 ) {
   if (!inApp) return () => {};
   const stop = getCurrentWebview().onDragDropEvent(({ payload }) => {
-    if (payload.type === "drop") {
-      const scale = window.devicePixelRatio;
-      handler({ type: "drop", paths: payload.paths, x: payload.position.x / scale, y: payload.position.y / scale });
-    } else handler({ type: payload.type === "leave" ? "leave" : "over" });
+    if (payload.type === "leave") return handler({ type: "leave" });
+    const scale = window.devicePixelRatio;
+    const at = { x: payload.position.x / scale, y: payload.position.y / scale };
+    handler(payload.type === "drop" ? { type: "drop", paths: payload.paths, ...at } : { type: "over", ...at });
   });
   return () => void stop.then((off) => off());
 }

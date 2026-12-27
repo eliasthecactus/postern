@@ -108,7 +108,7 @@ impl Imported {
             }
             // Without its platform a machine is a normal connection, and a console is nothing.
             node.remote = None;
-            let console = matches!(node.protocol, Protocol::Guacamole | Protocol::Proxmox);
+            let console = crate::agree::is_console(node.protocol);
             orphans += usize::from(console);
             !console || node.kind == NodeKind::Folder
         });
@@ -137,6 +137,8 @@ impl Imported {
                     platform.auth = Auth::Prompt { username: String::new() };
                     missing += 1;
                 }
+                // This stays as it is. Without a server the program would run here, which is something else.
+                missing += usize::from(platform.run_on.as_ref().is_some_and(|id| !nodes.contains(id)));
             }
             if matches!(&node.via, Via::Ssh { connection_id } if !nodes.contains(connection_id)) {
                 node.via = Via::Inherit;
@@ -223,6 +225,7 @@ impl Imported {
             map_auth(&mut node.auth);
             if let Some(platform) = &mut node.platform {
                 map_auth(&mut platform.auth);
+                platform.run_on.iter_mut().for_each(&map);
             }
             if let Some(remote) = &mut node.remote {
                 map(&mut remote.platform_id);
@@ -332,6 +335,16 @@ pub fn read_key(path: &Path) -> Result<String> {
         return Err(Error::invalid("That is not a private key."));
     }
     Ok(key)
+}
+
+/// The certificate that OpenSSH keeps next to a private key: `id_ed25519-cert.pub` for `id_ed25519`.
+pub fn read_certificate(key: &Path) -> Option<String> {
+    let mut name = key.file_name()?.to_owned();
+    name.push("-cert.pub");
+    let path = key.with_file_name(name);
+    let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024);
+    let text = small.then(|| std::fs::read_to_string(&path).ok()).flatten()?;
+    crate::session::cert::parse(&text).ok().map(|_| text.trim().to_owned())
 }
 
 #[derive(Serialize, Deserialize)]

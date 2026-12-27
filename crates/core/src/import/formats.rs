@@ -441,6 +441,7 @@ pub fn ssh_config(text: &str, home: Option<&Path>) -> Imported {
                 match super::read_key(&path) {
                     Ok(key) => {
                         account.private_key = key.into();
+                        account.certificate = super::read_certificate(&path).unwrap_or_default();
                         out.note("Private keys named in the config are copied into the encrypted vault.");
                     }
                     _ => out.note(format!("{}: could not be read, the SSH agent is used instead.", path.display())),

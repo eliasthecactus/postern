@@ -20,12 +20,14 @@ import {
   useUi,
 } from "./lib/store";
 import { checkForUpdate } from "./lib/update";
+import { Bulk } from "./panels/Bulk";
 import { Ask, Prompts, Toasts, Transfers } from "./panels/Dialogs";
 import { Editor } from "./panels/Editor";
 import { FullScreen, toggleFullscreen } from "./panels/FullScreen";
 import { Home } from "./panels/Home";
 import { LockScreen } from "./panels/LockScreen";
 import { Palette } from "./panels/Palette";
+import { Runner } from "./panels/Runner";
 import { SettingsPage } from "./panels/Settings";
 import { NewShare } from "./panels/Shares";
 import { Sidebar } from "./panels/Sidebar";
@@ -160,6 +162,9 @@ export function App() {
 
   useEffect(() => {
     if (!unlocked) return;
+    // Back to where someone was before the lock.
+    const view = focusedView();
+    if (view && !getStore().section) requestAnimationFrame(() => handles.get(view.id)?.focus());
     refreshPlatforms();
     const timer = setInterval(refreshPlatforms, 5 * 60_000);
     return () => clearInterval(timer);
@@ -202,9 +207,13 @@ export function App() {
       <MenuHost />
       <Boundary
         what="This dialog"
-        onReset={() => setStore({ editing: null, palette: null, question: null, sharing: null })}
+        onReset={() =>
+          setStore({ editing: null, bulk: null, runner: null, palette: null, question: null, sharing: null })
+        }
       >
         <Editor />
+        <Bulk />
+        <Runner />
         <NewShare />
         <Palette />
         <Prompts />

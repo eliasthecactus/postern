@@ -1,6 +1,10 @@
 import {
   ArrowLeftRight,
+  Circle,
+  CircleStop,
+  ClipboardCopy,
   ClipboardList,
+  ClipboardPaste,
   FolderTree,
   Info,
   Keyboard,
@@ -19,6 +23,7 @@ import { call } from "../lib/bridge";
 import { duration } from "../lib/format";
 import { isMac, keyHint } from "../lib/keys";
 import { dividers, type Rect, rects, resize, viewsIn } from "../lib/layout";
+import { typeSnippet } from "../lib/snippets";
 import {
   activate,
   attempt,
@@ -171,6 +176,8 @@ function Obstacle({ view }: { view: View }) {
       </Button>
     </>
   );
+  // It ended behind the lock, or was about to connect again there.
+  const waiting = view.code === "locked";
   // A terminal's last output is often the explanation, so it stays readable.
   if (view.kind === "terminal" && view.since > 0) {
     return (
@@ -186,7 +193,7 @@ function Obstacle({ view }: { view: View }) {
     <div className="overlay">
       <div className="card" role="status">
         <Arch node={view.node} glow={ended ? "" : "failed"} big />
-        <h2>{ended ? "Disconnected" : `No connection to ${view.node.name}`}</h2>
+        <h2>{ended ? "Disconnected" : waiting ? "Waiting" : `No connection to ${view.node.name}`}</h2>
         {view.message && <p className="message selectable">{view.message}</p>}
         <div className="row">{actions}</div>
       </div>
@@ -244,6 +251,10 @@ export function StatusBar({ view }: { view: View }) {
   const ssh = node.protocol === "ssh" || node.protocol === "sftp";
   const label = { connecting: "Connecting", connected: "Connected", closed: "Closed", failed: "Failed" }[state];
   const splitTo = (side: "right" | "bottom") => setStore({ palette: { side } });
+  const recorded = async () => {
+    if (view.session) await attempt(() => call("session.record", { id: view.session, on: !view.recording }));
+  };
+  const act = handles.get(view.id);
   const typeClipboard = async () => {
     const text = await attempt(() => call<string>("clipboard.read"));
     if (text) handles.get(view.id)?.type?.(text);
@@ -260,6 +271,12 @@ export function StatusBar({ view }: { view: View }) {
         {node.host || node.name}
         {live && view.since > 0 && <span className="faint"> · {duration(now / 1000 - view.since)}</span>}
       </span>
+      {view.recording && (
+        <span className="recording" title="What the server prints is being recorded">
+          <Circle size={9} fill="currentColor" />
+          Recording
+        </span>
+      )}
       {live && ssh && kind !== "files" && (
         <IconButton label="Browse files" small onClick={() => open(node, { ...view.as, view: "sftp", side: "right" })}>
           <FolderTree size={14} />
@@ -279,6 +296,36 @@ export function StatusBar({ view }: { view: View }) {
           <Keyboard size={14} />
         </IconButton>
       )}
+      {live && screen && (
+        <IconButton
+          label="Clipboard"
+          small
+          onClick={(e) =>
+            openMenu(e, [
+              {
+                label: "Copy there (Ctrl+C)",
+                icon: <ClipboardCopy size={14} />,
+                disabled: !act?.copy,
+                run: () => act?.copy?.(),
+              },
+              {
+                label: "Paste there (Ctrl+V)",
+                icon: <ClipboardPaste size={14} />,
+                disabled: !act?.paste,
+                run: () => act?.paste?.(),
+              },
+              null,
+              {
+                label: "Type the clipboard as keystrokes",
+                icon: <Keyboard size={14} />,
+                run: () => void typeClipboard(),
+              },
+            ])
+          }
+        >
+          <ClipboardPaste size={14} />
+        </IconButton>
+      )}
       {live && (kind === "terminal" || screen) && (node.id || view.password) && (
         <IconButton
           label={kind === "terminal" ? `Type the password (${keyHint("P")})` : "Type the stored password"}
@@ -295,14 +342,12 @@ export function StatusBar({ view }: { view: View }) {
             small
             onClick={(e) =>
               openMenu(e, [
-                ...(snippets ?? []).map((s) => ({
-                  label: s.name,
-                  run: () => {
-                    handles.get(view.id)?.type?.(s.body + (s.sendEnter ? "\n" : ""));
-                    handles.get(view.id)?.focus();
-                  },
-                })),
+                ...(snippets ?? []).map((s) => ({ label: s.name, run: () => void typeSnippet(view.id, s) })),
                 (snippets?.length ?? 0) > 0 && null,
+                {
+                  label: "Run on many servers…",
+                  run: () => setStore({ runner: { ids: node.id && ssh ? [node.id] : [], body: "" } }),
+                },
                 { label: "Manage snippets…", run: () => setStore({ section: "snippets" }) },
               ])
             }
@@ -352,10 +397,10 @@ export function StatusBar({ view }: { view: View }) {
                 ]
               : []),
             live &&
-              screen && {
-                label: "Type the clipboard as keystrokes",
-                icon: <Keyboard size={14} />,
-                run: () => void typeClipboard(),
+              kind === "terminal" && {
+                label: view.recording ? "Stop recording" : "Record the output",
+                icon: view.recording ? <CircleStop size={14} /> : <Circle size={14} />,
+                run: () => void recorded(),
               },
             { label: "Connect again", icon: <RefreshCw size={14} />, run: () => reconnect(view.id) },
             {

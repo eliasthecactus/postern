@@ -58,6 +58,18 @@ impl Field {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct Choice {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+impl Choice {
+    pub fn new(value: &'static str, label: &'static str) -> Self {
+        Self { value, label }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Prompt {
     Fields {
@@ -72,6 +84,13 @@ pub enum Prompt {
         detail: String,
         /// The text of the button that says yes.
         confirm: String,
+    },
+    /// Several ways to go on.
+    Choice {
+        title: String,
+        message: String,
+        detail: String,
+        choices: Vec<Choice>,
     },
     /// First contact with a server, or a known server that shows a different key.
     Identity {

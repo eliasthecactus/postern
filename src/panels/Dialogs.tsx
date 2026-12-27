@@ -19,6 +19,8 @@ export function Prompts() {
       return <Fields key={pending.id} prompt={pending.prompt} reply={reply} />;
     case "confirm":
       return <Confirm key={pending.id} prompt={pending.prompt} reply={reply} />;
+    case "choice":
+      return <Choice key={pending.id} prompt={pending.prompt} reply={reply} />;
     case "identity":
       return <Identity key={pending.id} prompt={pending.prompt} reply={reply} />;
   }
@@ -117,6 +119,37 @@ function Confirm({ prompt, reply }: Of<"confirm">) {
           <Button tone="primary" disabled={!armed} onClick={() => reply(true)}>
             {prompt.confirm}
           </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** One of several ways to go on. Closing it is the answer that changes nothing. */
+function Choice({ prompt, reply }: Of<"choice">) {
+  const armed = useArmed();
+  return (
+    <Modal label={prompt.title} onClose={() => reply(null)}>
+      <div className="dialog" style={{ width: 480 }}>
+        <div className="head">
+          <h2>{prompt.title}</h2>
+          <p className="muted">{prompt.message}</p>
+        </div>
+        {prompt.detail && (
+          <div className="content">
+            <div className="fingerprint lines selectable">{prompt.detail}</div>
+          </div>
+        )}
+        <div className="actions wrap">
+          <Button autoFocus onClick={() => reply(null)}>
+            Cancel
+          </Button>
+          <span className="grow" />
+          {prompt.choices.map(({ value, label }) => (
+            <Button key={value} disabled={!armed} onClick={() => reply(value)}>
+              {label}
+            </Button>
+          ))}
         </div>
       </div>
     </Modal>
@@ -251,6 +284,17 @@ export function Toasts() {
             <Info size={16} />
           )}
           <span className="grow selectable">{t.text}</span>
+          {t.action && (
+            <Button
+              tone="quiet"
+              onClick={() => {
+                dismissToast(t.id);
+                t.action?.run();
+              }}
+            >
+              {t.action.label}
+            </Button>
+          )}
           <IconButton label="Dismiss" small onClick={() => dismissToast(t.id)}>
             <X size={13} />
           </IconButton>
@@ -267,7 +311,7 @@ export function Transfers() {
   return (
     <div className="transfers" aria-label="Transfers">
       <div className="row">
-        <h3 className="grow">{running ? "Copying" : "Copied"}</h3>
+        <h3 className="grow">{running ? "Copying" : "Finished"}</h3>
         <IconButton
           label="Clear finished transfers"
           small
@@ -277,18 +321,29 @@ export function Transfers() {
         </IconButton>
       </div>
       {transfers.slice(-5).map((t) => {
-        const share = t.state === "done" ? 1 : t.total ? t.done / t.total : 0;
+        const share = t.state === "done" ? 1 : t.total ? Math.min(1, t.done / t.total) : 0;
+        const state = {
+          running: t.total ? `${bytes(t.done)} of ${bytes(t.total)}` : bytes(t.done),
+          done: bytes(t.done),
+          failed: "Failed",
+          cancelled: "Stopped",
+        }[t.state];
         return (
           <div key={t.id} className="transfer">
             <div className="row">
               <span className="ellipsis grow">{t.name}</span>
-              <span className="faint">
-                {t.state === "failed"
-                  ? "Failed"
-                  : t.state === "done"
-                    ? bytes(t.done)
-                    : `${bytes(t.done)} of ${bytes(t.total)}`}
+              <span className="faint" title={t.message || undefined}>
+                {state}
               </span>
+              {t.state === "running" && (
+                <IconButton
+                  label={`Stop copying ${t.name}`}
+                  small
+                  onClick={() => void attempt(() => call("files.stop", { id: t.id }))}
+                >
+                  <X size={13} />
+                </IconButton>
+              )}
             </div>
             <div className="meter">
               <div style={{ width: `${share * 100}%`, background: t.state === "failed" ? "var(--bad)" : undefined }} />

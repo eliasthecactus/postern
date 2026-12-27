@@ -4,6 +4,46 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+**Update all your computers.** A vault that uses workspaces, recordings, SSH certificates, one of the new RDP options or one of the new platforms cannot be opened with 0.3.0 any more. Without them, nothing changes.
+
+### Added
+- **Files next to files:** the file browser can show your computer beside the server, copies in both directions, and [makes one folder like the other](https://eliasthecactus.github.io/postern/connect/sftp#synchronise-folders) after showing what will change
+- Edit a file of a server in your own editor. Every save goes back to the server
+- **Snippets with placeholders** such as `{host}`, and `{ask:Service}` for a value you type first
+- [Run a snippet or a command on many servers](https://eliasthecactus.github.io/postern/guide/everyday#one-command-on-many-servers) and see all answers side by side
+- **SSH certificates**, from a file or signed by HashiCorp Vault and OpenBao for each connection, and authorities that vouch for the keys of your servers
+- **Remote desktops** can use folders and printers of your computer, the microphone, and smart cards on Windows
+- **More platforms:** Hyper-V, Docker and Podman, Kubernetes, Amazon EC2, Azure and Google Cloud
+- **Recordings** of terminals are encrypted now, can be searched all at once and played back
+- **Workspaces** open several connections at once, with their splits. After a restart, Postern offers the tabs from last time
+- **A trash** for deleted connections, credentials and snippets, with an undo right after deleting
+- Look into a backup of the vault and bring back all of it, or only what is missing
+- Change several selected connections at once: folder, login, route, port, colour, tags
+- Lock together with the computer, when its screen locks or it goes to sleep
+
+### Copy and paste
+- Connections and folders in the tree, as entries, as addresses for other programs, and from lists of addresses
+- Files between servers, your computer and other programs
+- Files and pictures between your computer and a remote desktop. What was copied there is fetched only when you ask for it
+- Files into a terminal: a local one gets their paths, one on a server offers to upload them
+- A clipboard menu below every remote screen, also for VNC and Guacamole
+
+### Changed
+- Backups of the vault: the last 10, one per day for a month and one per month for a year, instead of the last 20
+- Delinea and Proxmox VE were tried with real systems
+
+### Fixed
+- **The clipboard of remote desktops (RDP) did not work at all**, in no version so far. It does now, and is tested with a real server
+- **An upload replaced files on the server without asking.** It asks now, and can keep both
+- An upload or a save that broke off left half a file behind. The old file stays until the new one is complete
+- Connecting used up the backups of the vault, because each connection saved it. What you use and when has a file of its own now
+- Tabs that lost their connection while Postern was locked did not come back after unlocking
+- The history showed sessions as open forever, if Postern was closed before they ended
+- A transfer of files could not be stopped
+- A key in the SSH agent that could not sign, such as one on a YubiKey that is not plugged in, ended the sign-in. The next key is tried now
+
 ## [0.3.0] - 2026-12-27
 
 ### Security

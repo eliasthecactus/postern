@@ -327,6 +327,9 @@ fn assign(login: &mut Login, field: &str, value: &str) {
         "password" | "pass" | "currentpassword" => first(&mut login.password),
         "privatekey" | "sshprivatekey" | "sshkey" | "key" => first(&mut login.private_key),
         "privatekeypassphrase" | "passphrase" | "keypassphrase" => first(&mut login.passphrase),
+        "certificate" | "sshcertificate" | "signedkey" if login.certificate.is_empty() => {
+            login.certificate = value.to_owned();
+        }
         "totp" | "otp" | "otpauth" | "onetimepassword" => first(&mut login.totp),
         _ => {}
     }

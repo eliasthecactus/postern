@@ -2,9 +2,13 @@ import RFB from "@novnc/novnc";
 import { useEffect, useRef } from "react";
 import { call } from "../lib/bridge";
 import { shortcut } from "../lib/keys";
-import { handles, type View } from "../lib/store";
+import { attempt, handles, type View } from "../lib/store";
 import { APP_KEYS } from "./RdpView";
 import { useSession } from "./useSession";
+
+const CONTROL = 0xffe3;
+const C = 0x63;
+const V = 0x76;
 
 /** Looks like a data channel to noVNC. The engine has already signed in, so noVNC sees an open server. */
 class EngineChannel {
@@ -27,6 +31,7 @@ export function VncView({ view }: { view: View }) {
   const box = useRef<HTMLDivElement>(null);
   const channel = useRef<EngineChannel | null>(null);
   const rfb = useRef<RFB | null>(null);
+  const { viewOnly } = view.node.vnc;
 
   const { send, session } = useSession(view, {
     request: () => ({}),
@@ -66,13 +71,31 @@ export function VncView({ view }: { view: View }) {
         rfb.current?.sendKey(c === "\n" ? 0xff0d : code < 0x100 ? code : 0x01000000 + code, null);
       }
     };
-    handles.set(view.id, { focus: () => rfb.current?.focus(), type, keys: () => rfb.current?.sendCtrlAltDel() });
+    const chord = (keysym: number) => {
+      rfb.current?.sendKey(CONTROL, "ControlLeft", true);
+      rfb.current?.sendKey(keysym, null);
+      rfb.current?.sendKey(CONTROL, "ControlLeft", false);
+      rfb.current?.focus();
+    };
+    handles.set(view.id, {
+      focus: () => rfb.current?.focus(),
+      type,
+      keys: () => rfb.current?.sendCtrlAltDel(),
+      ...(!viewOnly && {
+        copy: () => chord(C),
+        paste: async () => {
+          const text = await attempt(() => call<string>("clipboard.read"));
+          if (text) rfb.current?.clipboardPasteFrom(text);
+          chord(V);
+        },
+      }),
+    });
     return () => {
       handles.delete(view.id);
       channel.current?.close();
       rfb.current = null;
     };
-  }, [view.id]);
+  }, [view.id, viewOnly]);
 
   return (
     <div

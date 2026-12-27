@@ -33,6 +33,40 @@ path "secret/metadata/*" {
 
 The second part is for the search only.
 
+## SSH certificates
+
+The SSH engine of Vault signs keys for a short time. Then no key has to lie on any server, and nothing is left when somebody leaves.
+
+As the path of a connection or a folder, enter `ssh-sign:mount/role/user`, for example `ssh-sign:ssh/admins/anna`. For each connection, Postern makes a new key, lets Vault sign it for that user, and forgets both afterwards.
+
+In Vault, this needs a role for user certificates:
+
+```bash
+vault secrets enable ssh
+vault write ssh/config/ca generate_signing_key=true
+vault write ssh/roles/admins - <<'JSON'
+{
+  "key_type": "ca",
+  "allow_user_certificates": true,
+  "allowed_users": "anna,ben",
+  "default_extensions": { "permit-pty": "" },
+  "ttl": "10m"
+}
+JSON
+```
+
+and a policy that allows signing:
+
+```hcl
+path "ssh/sign/admins" {
+  capabilities = ["update"]
+}
+```
+
+On the servers, `TrustedUserCAKeys` in `sshd_config` names a file with the public key of the engine, which `vault read -field=public_key ssh/config/ca` shows.
+
+`permit-pty` is needed for a terminal, and `permit-port-forwarding` for jump hosts and tunnels.
+
 ## Not supported yet
 
-Dynamic secrets, such as signed SSH certificates or database accounts.
+Other dynamic secrets, such as database accounts.

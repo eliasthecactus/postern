@@ -1,8 +1,10 @@
-//! Systems that manage machines of their own: Guacamole, Proxmox VE, vCenter and ESXi.
+//! Systems that manage machines of their own: Guacamole, Proxmox VE, vCenter and ESXi through their APIs, and
+//! Docker, Kubernetes, Hyper-V, AWS, Azure and Google Cloud through their command-line programs.
 //!
 //! A folder in the vault stands for the system, and its machines are entries in that folder. Everything
 //! else about them (favourites, notes, logins, jump hosts) works like for any other connection.
 
+pub mod cli;
 pub mod guacamole;
 pub mod proxmox;
 mod sync;
@@ -99,6 +101,8 @@ struct Listing {
     machines: Vec<Machine>,
     /// Parts of the system that did not answer, as beginnings of ids. Nothing is known about what is in them.
     silent: Vec<String>,
+    /// An empty list means that there is nothing. Elsewhere it can also mean that the account lost its rights.
+    sure: bool,
 }
 
 pub struct Reply {
@@ -130,7 +134,8 @@ pub fn form(fields: &[(&str, &str)]) -> String {
 impl PlatformClient {
     fn new(node: Node) -> Result<Self> {
         let platform = node.platform.clone().ok_or_else(|| Error::invalid("This folder is not a platform."))?;
-        let text = platform.url.trim().trim_end_matches('/');
+        // Those with a program of their own have no address. Nothing ever connects to this one.
+        let text = if platform.kind.runs_commands() { "localhost" } else { platform.url.trim().trim_end_matches('/') };
         let text = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
         let mut url =
             Url::parse(&text).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host()).ok_or_else(
@@ -361,6 +366,7 @@ impl PlatformClient {
             PlatformKind::Guacamole => self.guacamole_sign_in(who, resolved).await,
             PlatformKind::Proxmox => self.proxmox_sign_in(who, resolved).await,
             PlatformKind::Vsphere => self.vsphere_sign_in(who, resolved).await,
+            _ => Err(Error::Internal("this platform signs in by itself".into())),
         };
         self.refused.store(matches!(new, Err(Error::Auth(_))), Ordering::Relaxed);
         let new = new?;
@@ -376,11 +382,13 @@ impl PlatformClient {
     }
 
     async fn list(&self, who: Asker<'_>) -> Result<Listing> {
-        let whole = |machines| Listing { machines, silent: Vec::new() };
+        let sure = matches!(self.platform.kind, PlatformKind::Docker | PlatformKind::Kubernetes);
+        let whole = |machines| Listing { machines, silent: Vec::new(), sure };
         let found = match self.platform.kind {
             PlatformKind::Guacamole => self.guacamole_list(who).await,
             PlatformKind::Proxmox => self.proxmox_list(who).await.map(whole),
             PlatformKind::Vsphere => self.vsphere_list(who).await.map(whole),
+            _ => self.cli_list(who).await.map(whole),
         }?;
         if found.machines.len() > MAX_MACHINES {
             return Err(too_many());
@@ -402,6 +410,22 @@ fn too_many() -> Error {
 
 fn network(e: hyper::Error) -> Error {
     Error::Network(format!("The connection to the system was lost: {e}"))
+}
+
+/// The first address other computers can probably use: not loopback, not link-local, IPv4 before IPv6.
+fn usable_address(found: impl Iterator<Item = String>) -> String {
+    let mut best = String::new();
+    for text in found {
+        let Ok(ip) = text.split('/').next().unwrap_or_default().parse::<std::net::IpAddr>() else { continue };
+        match ip {
+            std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => return v4.to_string(),
+            std::net::IpAddr::V6(v6) if best.is_empty() && !v6.is_loopback() && !v6.is_unicast_link_local() => {
+                best = v6.to_string();
+            }
+            _ => {}
+        }
+    }
+    best
 }
 
 fn remote(node: &Node) -> Result<&Remote> {
@@ -458,6 +482,7 @@ impl Core {
                     PlatformKind::Guacamole => {
                         return Err(Error::invalid("Guacamole cannot switch machines on or off."));
                     }
+                    _ => client.cli_power(who, &remote.id, action).await?,
                 }
                 Ok(Value::Null)
             }
@@ -465,13 +490,13 @@ impl Core {
             "platform.address" => {
                 let found = match kind {
                     PlatformKind::Proxmox => client.proxmox_address(who, &remote.id).await?,
-                    PlatformKind::Vsphere => client.machine(who, &remote.id).await?.host,
                     PlatformKind::Guacamole => String::new(),
+                    _ => client.machine(who, &remote.id).await?.host,
                 };
                 if found.is_empty() {
                     return Err(Error::Protocol(format!(
-                        "The address of {} is not known. The machine has to run, with the guest agent or VMware \
-                         Tools installed. You can also enter a host yourself.",
+                        "The address of {} is not known. The machine has to run, and most systems know its address \
+                         only from a guest agent or VMware Tools in it. You can also enter a host yourself.",
                         node.name
                     )));
                 }

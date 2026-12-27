@@ -35,13 +35,13 @@ The address of the system and how you sign in to it. Leave the password empty an
 
 | System | How it was tested |
 |---|---|
-| [Delinea Secret Server and Delinea Platform](/logins/delinea) | Against a simulated server, built from the public API documentation |
+| [Delinea Secret Server and Delinea Platform](/logins/delinea) | With a real system, and against a simulated server in every build |
 | [CyberArk PVWA and Central Credential Provider](/logins/cyberark) | Against a simulated server, built from the public API documentation |
 | [HashiCorp Vault and OpenBao](/logins/vault) | Against a real OpenBao server, in every build |
 | [1Password and Bitwarden](/logins/password-managers) | Uses their own command-line tools |
 
 ::: info You can help
-Delinea and CyberArk are not available to the people who develop Postern. If you use one of them, [tell us](https://github.com/eliasthecactus/postern/issues) how it went, also when everything worked.
+CyberArk is not available to the people who develop Postern. If you use it, [tell us](https://github.com/eliasthecactus/postern/issues) how it went, also when everything worked.
 :::
 
 ## One-time codes

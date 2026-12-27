@@ -18,7 +18,7 @@ pub struct Rig {
     pub core: Arc<Core>,
     pub prompts: Arc<Mutex<Vec<Value>>>,
     pub events: Arc<Mutex<Vec<(String, Value)>>>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 /// Trusts every new host key, and fills fields by label from the given pairs.
@@ -27,6 +27,7 @@ pub fn answers(pairs: &[(&str, &str)]) -> Answer {
     Arc::new(move |prompt| match prompt["type"].as_str() {
         Some("identity") => json!({ "decision": "always" }),
         Some("confirm") => json!(true),
+        Some("choice") => prompt["choices"][0]["value"].clone(),
         _ => {
             let mut out = json!({});
             for field in prompt["fields"].as_array().unwrap() {
@@ -60,13 +61,32 @@ impl Rig {
         });
         let core = Core::new(dir.path().to_owned(), emit, Clipboard::in_memory());
         *slot.lock().unwrap() = Some(core.clone());
-        let rig = Self { core, prompts, events, _dir: dir };
+        let rig = Self { core, prompts, events, dir };
         rig.call("vault.create", json!({ "path": null, "name": "Test", "password": "a long test password" })).await;
         rig
     }
 
+    /// Where the engine keeps its settings.
+    pub fn dir(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> Value {
         self.core.call(method, params).await.unwrap_or_else(|e| panic!("{method}: {e}"))
+    }
+
+    /// Waits for a transfer and returns its last report.
+    pub async fn finished(&self, id: &Value) -> Value {
+        for _ in 0..1000 {
+            let events = self.events.lock().unwrap().clone();
+            let last = events.iter().rev().find(|(n, e)| n == "transfer" && &e["id"] == id).map(|(_, e)| e.clone());
+            drop(events);
+            if let Some(event) = last.filter(|e| e["state"] != "running") {
+                return event;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the transfer did not finish");
     }
 
     pub async fn save(&self, collection: &str, item: Value) -> String {

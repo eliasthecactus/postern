@@ -1,16 +1,19 @@
 //! Live connections. One `Session` backs one tab in the UI.
 
+pub(crate) mod cert;
+pub mod files;
 pub mod forward;
 pub mod pty;
 pub mod rdp;
+pub(crate) mod run;
 pub mod serial;
-pub mod sftp;
 pub mod ssh;
 pub mod telnet;
 pub mod vnc;
 
 use std::{
-    io::Write,
+    collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -25,6 +28,7 @@ use crate::{
     model::*,
     net::{self, BoxStream},
     platform,
+    recording::Recorder,
     secret::Secret,
     state::Core,
 };
@@ -64,8 +68,14 @@ pub struct Session {
     sink: Sink,
     pub(crate) ssh: OnceLock<Arc<ssh::SshConn>>,
     pub(crate) sftp: tokio::sync::OnceCell<russh_sftp::client::SftpSession>,
-    history: Mutex<Option<String>>,
-    log: Mutex<Option<std::fs::File>>,
+    /// Files of the server that are open in an editor on this computer.
+    pub(crate) edits: Mutex<HashMap<String, PathBuf>>,
+    /// What a remote desktop and this computer have copied for each other.
+    pub(crate) clipboard: Mutex<Option<Arc<rdp::clip::ClipboardShare>>>,
+    history: Mutex<Option<HistoryEntry>>,
+    recorder: Mutex<Option<Recorder>>,
+    /// Columns and rows of the terminal at the moment.
+    size: Mutex<(u32, u32)>,
 }
 
 impl Session {
@@ -73,10 +83,10 @@ impl Session {
         (self.sink)(Out::Event(value));
     }
 
-    /// Sends output to the view, and to the session log when one is open.
+    /// Sends output to the view, and to the recording when there is one.
     pub fn output(&self, bytes: Vec<u8>) {
-        if let Some(log) = self.log.lock().unwrap().as_mut() {
-            let _ = log.write_all(&bytes);
+        if let Some(recorder) = self.recorder.lock().unwrap().as_mut() {
+            recorder.output(&bytes);
         }
         self.frame(bytes);
     }
@@ -92,11 +102,21 @@ impl Session {
         self.request.view.as_deref() != Some("text") && self.node.remote.as_ref().is_some_and(|r| r.kind == "vm")
     }
 
+    pub(crate) fn history_id(&self) -> Option<String> {
+        self.history.lock().unwrap().as_ref().map(|h| h.id.clone())
+    }
+
     pub fn progress(&self, message: &str) {
         self.event(json!({ "type": "status", "state": "connecting", "message": message }));
     }
 
     pub async fn send(&self, input: Input) -> Result<()> {
+        if let Input::Resize { cols, rows } = input {
+            *self.size.lock().unwrap() = (cols, rows);
+            if let Some(recorder) = self.recorder.lock().unwrap().as_mut() {
+                recorder.resized(cols, rows);
+            }
+        }
         self.input.send(input).await.map_err(|_| Error::Protocol("This session has ended.".into()))
     }
 
@@ -109,9 +129,41 @@ impl Session {
         self.event(json!({ "type": "status", "state": "connected", "username": username, "password": password }));
         *self.history.lock().unwrap() = Some(core.record_start(&self.node, username));
         if self.node.terminal.log_session
-            && let Err(e) = self.open_log(core)
+            && let Err(e) = self.record(core, true)
         {
-            self.event(json!({ "type": "notice", "message": format!("The session log could not be opened: {e}") }));
+            self.event(json!({ "type": "notice", "message": format!("The session is not recorded: {e}") }));
+        }
+    }
+
+    /// Starts or ends a recording. The view shows which it is.
+    pub(crate) fn record(&self, core: &Core, on: bool) -> Result<()> {
+        let Some(username) = self.history.lock().unwrap().as_ref().map(|h| h.username.clone()) else {
+            return Err(Error::invalid("This session is not connected."));
+        };
+        let new = if on {
+            let text =
+                matches!(self.node.protocol, Protocol::Ssh | Protocol::Telnet | Protocol::Local | Protocol::Serial)
+                    || self.node.protocol == Protocol::Container
+                    || self.node.protocol == Protocol::Proxmox && !self.draws();
+            if !text {
+                return Err(Error::invalid("Only terminals can be recorded."));
+            }
+            if self.recorder.lock().unwrap().is_some() {
+                return Ok(());
+            }
+            let size = *self.size.lock().unwrap();
+            Some(core.start_recording(&self.node, &username, size)?)
+        } else {
+            None
+        };
+        *self.recorder.lock().unwrap() = new;
+        self.event(json!({ "type": "recording", "on": on }));
+        Ok(())
+    }
+
+    pub(crate) fn flush_recording(&self) {
+        if let Some(recorder) = self.recorder.lock().unwrap().as_mut() {
+            recorder.flush();
         }
     }
 
@@ -125,19 +177,6 @@ impl Session {
         if let Some(conn) = self.ssh.get() {
             *conn.password.lock().unwrap() = Secret::default();
         }
-    }
-
-    fn open_log(&self, core: &Core) -> Result<()> {
-        let dir = core.log_dir();
-        std::fs::create_dir_all(&dir)?;
-        let name: String =
-            self.node.name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect();
-        let mut options = std::fs::OpenOptions::new();
-        options.create_new(true).append(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        *self.log.lock().unwrap() = Some(options.open(dir.join(format!("{name}-{}-{}.log", now(), &self.id[..8])))?);
-        Ok(())
     }
 }
 
@@ -158,6 +197,7 @@ impl Core {
             node.port = None;
         }
         let (input, rx) = mpsc::channel(256);
+        let size = (request.cols, request.rows);
         let session = Arc::new(Session {
             id: new_id(),
             node,
@@ -168,8 +208,11 @@ impl Core {
             sink,
             ssh: OnceLock::new(),
             sftp: tokio::sync::OnceCell::new(),
+            edits: Mutex::default(),
+            clipboard: Mutex::default(),
             history: Mutex::default(),
-            log: Mutex::default(),
+            recorder: Mutex::default(),
+            size: Mutex::new(size),
         });
         self.sessions.lock().unwrap().insert(session.id.clone(), session.clone());
         let core = self.clone();
@@ -180,14 +223,17 @@ impl Core {
                 () = running.cancel.cancelled() => Err(Error::Cancelled),
             };
             running.cancel.cancel();
-            core.sessions.lock().unwrap().remove(&running.id);
+            // It is not there any more if another vault was opened, whose history is not about this.
+            let ours = core.sessions.lock().unwrap().remove(&running.id).is_some();
             let (outcome, code, message) = match &result {
                 Ok(()) => ("closed", "", String::new()),
                 Err(Error::Cancelled) => ("closed", "cancelled", String::new()),
                 Err(e) => ("failed", e.code(), e.to_string()),
             };
-            if let Some(id) = running.history.lock().unwrap().take() {
-                core.record_end(&id, outcome);
+            running.recorder.lock().unwrap().take();
+            let entry = running.history.lock().unwrap().take();
+            if let Some(entry) = entry.filter(|_| ours) {
+                core.record_end(entry, outcome);
             }
             running.event(json!({ "type": "status", "state": outcome, "code": code, "message": message }));
         });
@@ -231,7 +277,9 @@ impl Core {
             return Err(Error::NotFound("A stored password".into()));
         };
         let input = match session.node.protocol {
-            Protocol::Rdp => Input::Json(text.chars().map(|c| json!({ "k": "char", "c": c })).collect()),
+            Protocol::Rdp | Protocol::Hyperv => {
+                Input::Json(text.chars().map(|c| json!({ "k": "char", "c": c })).collect())
+            }
             Protocol::Guacamole => {
                 let keys = text.chars().flat_map(|c| {
                     let symbol = vnc::key_symbol(c).to_string();
@@ -259,7 +307,8 @@ impl Core {
             Protocol::Local => pty::run(self, session, rx).await,
             Protocol::Serial => serial::run(self, session, rx).await,
             Protocol::Vnc => vnc::run(self, session, rx).await,
-            Protocol::Rdp => rdp::run(self, session, rx).await,
+            Protocol::Rdp | Protocol::Hyperv => rdp::run(self, session, rx).await,
+            Protocol::Container => platform::cli::run(self, session, rx).await,
             Protocol::Guacamole => platform::guacamole::run(self, session, rx).await,
             Protocol::Proxmox => platform::proxmox::run(self, session, rx).await,
             Protocol::Web | Protocol::App => Err(Error::invalid("This connection opens outside a session tab.")),

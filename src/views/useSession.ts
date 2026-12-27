@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { errorOf, openSession, type SessionLink } from "../lib/bridge";
-import { getStore, patchView, reconnect, toast, ui, type View } from "../lib/store";
+import { getStore, patchView, reconnect, toast, ui, type View, WAITING } from "../lib/store";
 import type { OpenRequest, SessionEvent } from "../lib/types";
 
 type Handlers = {
@@ -40,12 +40,14 @@ export function useSession(view: View, handlers: Handlers) {
             code: "",
             username: event.username ?? "",
             password: event.password ?? false,
+            copied: null,
             since: Date.now() / 1000,
           });
         } else if (state === "connecting") {
           patchView(id, { state, message });
         } else {
-          patchView(id, { state, message, code, session: null });
+          patchView(id, { state, message, code, session: null, recording: false, copied: null });
+          if (code === "locked") return patchView(id, { message: WAITING });
           const tried = retries.get(id) ?? 0;
           // Only a lost connection is retried. A refused login repeated by a machine locks accounts.
           if (
@@ -61,6 +63,9 @@ export function useSession(view: View, handlers: Handlers) {
           }
         }
       } else if (event.type === "notice") toast(event.message);
+      else if (event.type === "recording") patchView(id, { recording: event.on });
+      else if (event.type === "copied")
+        patchView(id, { copied: event.names.length ? { names: event.names, bytes: event.bytes } : null });
       else if (event.type === "forward") {
         const forwards = {
           ...getStore().views[id]?.forwards,
@@ -85,7 +90,7 @@ export function useSession(view: View, handlers: Handlers) {
       },
       (e) => {
         const { code, message } = errorOf(e);
-        if (alive) patchView(id, { state: "failed", code, message });
+        if (alive) patchView(id, { state: "failed", code, message: code === "locked" ? WAITING : message });
       },
     );
     return () => {

@@ -15,20 +15,11 @@ use crate::{
     state::Core,
 };
 
-pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::Receiver<Input>) -> Result<()> {
-    let local = &session.node.local;
-    if !local.shell.trim().is_empty() {
-        core.confirm_program(local.shell.trim(), &local.args, None, &local.cwd, Some(&session.id)).await?;
-    }
-    let failed = |e: anyhow::Error| Error::Io(format!("The shell could not be started: {e}"));
-    let size = |cols: u32, rows: u32| PtySize {
-        cols: cols.clamp(1, 1000) as u16,
-        rows: rows.clamp(1, 1000) as u16,
-        pixel_width: 0,
-        pixel_height: 0,
-    };
-    let pair = native_pty_system().openpty(size(session.request.cols, session.request.rows)).map_err(failed)?;
+pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, rx: mpsc::Receiver<Input>) -> Result<()> {
     let options = &session.node.local;
+    if !options.shell.trim().is_empty() {
+        core.confirm_program(options.shell.trim(), &options.args, None, &options.cwd, Some(&session.id)).await?;
+    }
     let mut command = if options.shell.trim().is_empty() {
         CommandBuilder::new_default_prog()
     } else {
@@ -36,12 +27,30 @@ pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::
         command.args(&options.args);
         command
     };
-    command.env("TERM", "xterm-256color");
-    command.env("COLORTERM", "truecolor");
     let cwd = if options.cwd.is_empty() { dirs::home_dir() } else { Some(options.cwd.clone().into()) };
     if let Some(cwd) = cwd {
         command.cwd(cwd);
     }
+    start(core, session, rx, command).await
+}
+
+/// Runs a program in a terminal of this computer.
+pub(crate) async fn start(
+    core: &Arc<Core>,
+    session: &Arc<Session>,
+    mut rx: mpsc::Receiver<Input>,
+    mut command: CommandBuilder,
+) -> Result<()> {
+    let failed = |e: anyhow::Error| Error::Io(format!("The program could not be started: {e}"));
+    let size = |cols: u32, rows: u32| PtySize {
+        cols: cols.clamp(1, 1000) as u16,
+        rows: rows.clamp(1, 1000) as u16,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let pair = native_pty_system().openpty(size(session.request.cols, session.request.rows)).map_err(failed)?;
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
     let mut child = pair.slave.spawn_command(command).map_err(failed)?;
     drop(pair.slave);
     let mut killer = child.clone_killer();

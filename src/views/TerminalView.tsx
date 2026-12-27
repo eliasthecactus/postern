@@ -8,9 +8,10 @@ import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, KeyRound, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
+import { copyFiles } from "../lib/files";
 import { isMac, keyHint, shortcut } from "../lib/keys";
 import { cleanPaste, linesRun } from "../lib/paste";
-import { openLink } from "../lib/platform";
+import { onFileDrop, openLink } from "../lib/platform";
 import {
   ask,
   attempt,
@@ -19,6 +20,7 @@ import {
   getStore,
   handles,
   patchView,
+  toast,
   typePassword,
   ui,
   useStore,
@@ -27,6 +29,7 @@ import {
 } from "../lib/store";
 import { type Asks, isQuestion, sudoAsks, Typed } from "../lib/sudo";
 import { schemeOf } from "../lib/themes";
+import { under } from "../ui/drag";
 import { Button, IconButton } from "../ui/kit";
 import { openMenu } from "../ui/menu";
 import { useSession } from "./useSession";
@@ -35,7 +38,37 @@ const encoder = new TextEncoder();
 export const fontStack = (family: string) =>
   `${family ? `"${family}", ` : ""}"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
 
-async function paste(terminal: Terminal) {
+/** A path for the command line of this computer. */
+const quotePath = (path: string) =>
+  /^[\w./:\\~+@-]+$/.test(path)
+    ? path
+    : /^[A-Za-z]:|^\\\\/.test(path)
+      ? `"${path}"`
+      : `'${path.replaceAll("'", "'\\''")}'`;
+
+/** Files that were pasted or dropped: their paths for a shell here, the files themselves for a server. */
+async function takeFiles(view: View, terminal: Terminal, paths: string[]) {
+  const { protocol } = view.node;
+  if (protocol === "local") {
+    terminal.paste(paths.map(quotePath).join(" "));
+    return terminal.focus();
+  }
+  if (protocol !== "ssh") return toast("Files can be sent to SSH connections only.");
+  const name = paths.length === 1 ? (paths[0].split(/[\\/]/).pop() ?? "it") : `${paths.length} items`;
+  const folder = await ask({
+    title: `Upload ${name}?`,
+    message: "The folder on the server, as seen from your home folder there.",
+    confirm: "Upload",
+    input: { label: "Folder", value: "." },
+  });
+  if (folder) await copyFiles(null, paths, view.id, folder);
+  terminal.focus();
+}
+
+async function paste(view: View, terminal: Terminal) {
+  // The name of a copied file is on the clipboard too, as text, so the files come first.
+  const files = await call<string[]>("clipboard.files").catch(() => []);
+  if (files.length) return takeFiles(view, terminal, files);
   const text = await attempt(() => call<string>("clipboard.read"));
   if (text) await pasteText(terminal, text);
 }
@@ -60,6 +93,8 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
   const settings = useUi();
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<{ terminal: Terminal; fit: FitAddon; search: SearchAddon } | null>(null);
+  const latest = useRef(view);
+  latest.current = view;
   const [finding, setFinding] = useState(false);
   const [asking, setAsking] = useState<"above" | "below" | null>(null);
   const { node } = view;
@@ -130,7 +165,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
         void copyText(terminal.getSelection());
         e.preventDefault();
       } else if (key === "v") {
-        void paste(terminal);
+        void paste(latest.current, terminal);
         e.preventDefault();
       }
       // Everything else on this modifier belongs to the app.
@@ -219,6 +254,10 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
     observer.observe(element);
     handles.set(view.id, {
       focus: () => terminal.focus(),
+      copy: () => {
+        if (terminal.hasSelection()) void copyText(terminal.getSelection());
+      },
+      paste: () => void paste(latest.current, terminal),
       type,
       find: () => setFinding(true),
       text: () => textOf(terminal),
@@ -247,6 +286,15 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       term.current = null;
     };
   }, [view.id, send, session]);
+
+  useEffect(() => {
+    if (!visible) return;
+    return onFileDrop((e) => {
+      const terminal = term.current?.terminal;
+      if (e.type !== "drop" || !terminal || under(e.x, e.y, "pane")?.dataset.pane !== view.id) return;
+      if (latest.current.state === "connected") void takeFiles(latest.current, terminal, e.paths);
+    });
+  }, [visible, view.id]);
 
   // `sudo` may have given up behind the lock, without a word to the terminal since.
   const unlocked = useStore((s) => !!s.status?.unlocked);
@@ -306,7 +354,12 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
               disabled: !terminal.hasSelection(),
               run: () => void copyText(terminal.getSelection()),
             },
-            { label: "Paste", icon: <ClipboardPaste size={14} />, hint: keyHint("V"), run: () => void paste(terminal) },
+            {
+              label: "Paste",
+              icon: <ClipboardPaste size={14} />,
+              hint: keyHint("V"),
+              run: () => void paste(view, terminal),
+            },
             null,
             { label: "Find", icon: <Search size={14} />, hint: keyHint("F"), run: () => setFinding(true) },
             { label: "Select all", run: () => terminal.selectAll() },
@@ -315,13 +368,15 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
           ]);
         }}
         onAuxClick={(e) => {
-          if (e.button === 1 && !isMac && term.current) void paste(term.current.terminal);
+          if (e.button === 1 && !isMac && term.current) void paste(view, term.current.terminal);
         }}
         onPasteCapture={(e) => {
           const text = e.clipboardData.getData("text");
           e.preventDefault();
           e.stopPropagation();
-          if (text && term.current) void pasteText(term.current.terminal, text);
+          if (!term.current) return;
+          if (e.clipboardData.files.length) void paste(view, term.current.terminal);
+          else if (text) void pasteText(term.current.terminal, text);
         }}
       >
         <div ref={box} style={{ height: "100%" }} />

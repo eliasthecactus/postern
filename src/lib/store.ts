@@ -3,18 +3,23 @@ import { create } from "zustand";
 import { call, errorOf, inApp, listenToEngine } from "./bridge";
 import { join, type Layout, opposite, type Side, split, viewsIn, without } from "./layout";
 import { merge } from "./merge";
-import { newNode, newPlatform, PLATFORMS, PROTOCOLS } from "./model";
+import { newNode, newPlatform, PLATFORMS, PROTOCOLS, targetOf } from "./model";
 import { openLink } from "./platform";
+import { parseQuick } from "./quick";
 import { mayEdit, shareAt } from "./shares";
+import { orderAt } from "./tree";
 import type {
   Doc,
+  How,
   Invocation,
   Node,
   Offer,
+  Pane,
   PendingPrompt,
   PlatformKind,
   Power,
   Protocol,
+  RunAnswer,
   Settings,
   ShareState,
   Status,
@@ -31,7 +36,7 @@ export type View = {
   /** `null` for connections typed into the quick-connect box. */
   nodeId: string | null;
   /** Another way to reach a machine of a platform than the entry says. */
-  as: { protocol?: Protocol; view?: "text" };
+  as: { protocol?: Protocol; view?: "text" | "logs" | "enhanced" };
   state: "connecting" | "connected" | "closed" | "failed";
   message: string;
   code: string;
@@ -45,9 +50,18 @@ export type View = {
   unread: boolean;
   /** A password for `sudo` is at hand. */
   password: boolean;
+  /** Its output goes to a recording. */
+  recording: boolean;
+  /** Files that were copied on the remote desktop and can be fetched. */
+  copied: { names: string[]; bytes: number } | null;
 };
 export type Tab = { id: string; layout: Layout; focus: string };
-export type Toast = { id: number; tone: "info" | "ok" | "bad"; text: string };
+export type Toast = {
+  id: number;
+  tone: "info" | "ok" | "bad";
+  text: string;
+  action?: { label: string; run: () => void };
+};
 export type Question = {
   id: number;
   title: string;
@@ -64,6 +78,8 @@ export type Section =
   | "snippets"
   | "hosts"
   | "history"
+  | "recordings"
+  | "trash"
   | "appearance"
   | "terminal"
   | "security"
@@ -86,6 +102,8 @@ export const UI_DEFAULTS: UiSettings = {
   checkUpdates: true,
   commandAsControl: true,
   sudo: "offer",
+  restoreTabs: false,
+  filesBeside: false,
   sidebarWidth: 268,
   sidebarHidden: false,
   collapsed: [],
@@ -125,6 +143,18 @@ type State = {
   drop: { tab?: string; box?: React.CSSProperties } | null;
   /** The focused session has the whole screen for itself. */
   fullscreen: boolean;
+  /** What was open when the app was closed, as long as nobody decided about it. */
+  lastTabs: Pane[];
+  /** Entries that are being changed together. */
+  bulk: string[] | null;
+  /** The dialog for running a command on many servers, with what it starts with. */
+  runner: { ids: string[]; body: string } | null;
+  /** The answers of commands that run on many servers, by run and by connection. */
+  runs: Record<string, { answers: Record<string, RunAnswer>; over: boolean }>;
+  /** Files that were cut or copied in a file list. `view` is `null` for this computer. */
+  fileClip: { view: string | null; paths: string[]; cut: boolean } | null;
+  /** Connections that were copied, and the text that went to the clipboard for them. */
+  nodeClip: { ids: string[]; text: string } | null;
 };
 
 export const useStore = create<State>(() => ({
@@ -153,6 +183,12 @@ export const useStore = create<State>(() => ({
   wanted: [],
   drop: null,
   fullscreen: false,
+  lastTabs: [],
+  bulk: null,
+  runner: null,
+  runs: {},
+  fileClip: null,
+  nodeClip: null,
 }));
 
 const { getState: get, setState: set } = useStore;
@@ -165,6 +201,9 @@ export const ui = () => get().settings?.ui ?? UI_DEFAULTS;
 // What a view can do for the rest of the app, by view id.
 export type Handle = {
   focus: () => void;
+  /** Copies and pastes whatever fits: text, or files. */
+  copy?: () => void;
+  paste?: () => void;
   type?: (text: string) => void;
   find?: () => void;
   text?: () => string;
@@ -176,10 +215,10 @@ export const handles = new Map<string, Handle>();
 // Messages
 
 let nextToast = 1;
-export function toast(text: string, tone: Toast["tone"] = "info") {
+export function toast(text: string, tone: Toast["tone"] = "info", action?: Toast["action"]) {
   const id = nextToast++;
-  set((s) => ({ toasts: [...s.toasts.slice(-3), { id, tone, text }] }));
-  setTimeout(() => dismissToast(id), tone === "bad" ? 9000 : 4000);
+  set((s) => ({ toasts: [...s.toasts.slice(-3), { id, tone, text, action }] }));
+  setTimeout(() => dismissToast(id), action ? 12_000 : tone === "bad" ? 9000 : 4000);
 }
 export const dismissToast = (id: number) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 
@@ -228,6 +267,12 @@ export async function start() {
           asking: [],
           shares: {},
           sharing: null,
+          bulk: null,
+          runner: null,
+          runs: {},
+          fileClip: null,
+          nodeClip: null,
+          toasts: s.toasts.filter((t) => !t.action),
         }));
         break;
       case "invocation":
@@ -275,6 +320,20 @@ export async function start() {
           return { transfers };
         });
         if (payload.state === "failed") toast(`${payload.name}: ${payload.message}`, "bad");
+        else if (payload.state === "done" && payload.message) toast(payload.message, "ok");
+        break;
+      case "notice":
+        toast(payload.text, payload.kind === "error" ? "bad" : "info");
+        break;
+      case "run":
+        set((s) => {
+          const run = s.runs[payload.id] ?? { answers: {}, over: false };
+          const next =
+            payload.state === "over"
+              ? { ...run, over: true }
+              : { ...run, answers: { ...run.answers, [payload.nodeId]: payload } };
+          return { runs: { ...s.runs, [payload.id]: next } };
+        });
         break;
     }
   });
@@ -288,7 +347,14 @@ export async function start() {
 const withoutPasswords = (views: State["views"]) =>
   Object.fromEntries(Object.entries(views).map(([id, v]) => [id, v.nodeId ? v : { ...v, password: false }]));
 
-const NO_SESSIONS = { tabs: [], active: null, views: {}, transfers: [], broadcast: false } satisfies Partial<State>;
+const NO_SESSIONS = {
+  tabs: [],
+  active: null,
+  views: {},
+  transfers: [],
+  broadcast: false,
+  lastTabs: [],
+} satisfies Partial<State>;
 
 async function loadShares() {
   const before = get().shares;
@@ -335,7 +401,12 @@ export async function reloadStatus(serve = true) {
     ...(s.status && status.owner !== s.status.owner && NO_SESSIONS),
     ...(status.unlocked && { sessionsOf: status.temporary ? null : status.vaultPath }),
   }));
-  if (status.unlocked) await Promise.all([refresh(), loadShares()]);
+  if (status.unlocked) {
+    await Promise.all([refresh(), loadShares()]);
+    // These wanted to connect again while the vault was locked.
+    for (const v of Object.values(get().views)) if (v.state === "failed" && v.code === "locked") reconnect(v.id);
+    await loadTabs();
+  }
   if (serve) await serveWanted();
 }
 
@@ -374,7 +445,7 @@ export function reveal(parent: string | null) {
     void patchSettings({ ui: { collapsed: collapsed.filter((id) => !around.has(id)) } });
 }
 
-type Kept = "nodes" | "credentials" | "providers" | "snippets";
+type Kept = "nodes" | "credentials" | "providers" | "snippets" | "workspaces";
 /** What someone changed since they saw `base`, on top of how the item is now. */
 export function onTop<T extends { id: string }>(collection: Kept, item: T, base: T): T {
   const now = (get().doc?.[collection] as { id: string }[] | undefined)?.find((i) => i.id === item.id);
@@ -383,13 +454,26 @@ export function onTop<T extends { id: string }>(collection: Kept, item: T, base:
 
 export const saveItem = (collection: Kept, item: object) => call<string>("item.save", { collection, item });
 
-export async function deleteItems(collection: string, ids: string[]) {
-  await attempt(() => call("item.delete", { collection, ids }));
+/** Moves things to the trash, with a way back right there. `what` says what is gone. */
+export async function deleteItems(collection: string, ids: string[], what?: string) {
+  const id = await attempt(() => call<string | null>("item.delete", { collection, ids }));
+  if (id && what) toast(`${what} deleted.`, "ok", { label: "Undo", run: () => void restoreTrash(id) });
+  return id !== undefined;
+}
+
+export async function restoreTrash(id: string) {
+  const back = await attempt(() => call<string[]>("trash.restore", { id }));
+  if (!back) return;
+  await refresh();
+  const nodes = get().doc?.nodes.filter((n) => back.includes(n.id)) ?? [];
+  if (nodes.length) {
+    set({ selection: nodes.map((n) => n.id) });
+    reveal(nodes[0].parent);
+  }
 }
 
 // Sessions
 
-type How = "sftp" | "tunnel" | "text";
 function kindFor(node: Node, view?: How): ViewKind {
   if (view === "tunnel") return "tunnel";
   if (view === "sftp") return "files";
@@ -400,6 +484,8 @@ function kindFor(node: Node, view?: How): ViewKind {
     case "vnc":
     case "guacamole":
       return node.protocol;
+    case "hyperv":
+      return "rdp";
     case "proxmox":
       return node.remote?.kind === "vm" && view !== "text" ? "vnc" : "terminal";
     default:
@@ -409,8 +495,8 @@ function kindFor(node: Node, view?: How): ViewKind {
 
 type OpenOptions = { view?: How; protocol?: Protocol; side?: Side | null };
 
-export async function open(entry: Node, { view, protocol, side }: OpenOptions = {}) {
-  if (entry.kind === "folder") return;
+/** The view for an entry, or nothing when it has no address. */
+async function prepare(entry: Node, { view, protocol }: OpenOptions): Promise<View | null> {
   let node = protocol ? { ...entry, protocol } : entry;
   // Machines get their address from the platform, at the moment when it is needed.
   if (node.remote && PROTOCOLS[node.protocol].host && (protocol || !node.host)) {
@@ -418,25 +504,15 @@ export async function open(entry: Node, { view, protocol, side }: OpenOptions = 
       if (!node.host) toast(errorOf(e).message, "bad");
       return node.host;
     });
-    if (!host) return;
+    if (!host) return null;
     node = { ...node, host };
   }
-  if (node.protocol === "web") {
-    if (inApp && node.id) void attempt(() => invoke("open_web", { id: node.id }));
-    else if (node.web.url) openLink(/^https?:\/\//i.test(node.web.url) ? node.web.url : `https://${node.web.url}`);
-    return;
-  }
-  if (node.protocol === "app" || (node.protocol === "rdp" && node.rdp.external)) {
-    void attempt(() => call("launch", { id: node.id }));
-    return;
-  }
-  const id = crypto.randomUUID();
-  const created: View = {
-    id,
+  return {
+    id: crypto.randomUUID(),
     kind: kindFor(node, view),
     node,
     nodeId: node.id || null,
-    as: { protocol, view: view === "text" ? view : undefined },
+    as: { protocol, view: view === "sftp" || view === "tunnel" ? undefined : view },
     state: "connecting",
     message: "Connecting",
     code: "",
@@ -447,7 +523,27 @@ export async function open(entry: Node, { view, protocol, side }: OpenOptions = 
     forwards: {},
     unread: false,
     password: false,
+    recording: false,
+    copied: null,
   };
+}
+
+export async function open(entry: Node, options: OpenOptions = {}) {
+  if (entry.kind === "folder") return;
+  const { protocol, side } = options;
+  const node = protocol ? { ...entry, protocol } : entry;
+  if (node.protocol === "web") {
+    if (inApp && node.id) void attempt(() => invoke("open_web", { id: node.id }));
+    else if (node.web.url) openLink(/^https?:\/\//i.test(node.web.url) ? node.web.url : `https://${node.web.url}`);
+    return;
+  }
+  if (node.protocol === "app" || (node.protocol === "rdp" && node.rdp.external)) {
+    void attempt(() => call("launch", { id: node.id }));
+    return;
+  }
+  const created = await prepare(entry, options);
+  if (!created) return;
+  const { id } = created;
   set((s) => {
     const views = { ...s.views, [id]: created };
     const tab = s.tabs.find((t) => t.id === s.active);
@@ -533,6 +629,8 @@ export const closeTab = (id: string) => {
 export const reconnect = (id: string) => {
   const view = get().views[id];
   if (!view) return;
+  if (!get().status?.unlocked)
+    return patchView(id, { state: "failed", code: "locked", message: WAITING, session: null });
   // Picks up edits made to the connection since it was opened.
   const found = get().doc?.nodes.find((n) => n.id === view.nodeId);
   const node = found ? { ...found, protocol: view.as.protocol ?? found.protocol } : view.node;
@@ -543,8 +641,12 @@ export const reconnect = (id: string) => {
     message: "Connecting",
     code: "",
     session: null,
+    recording: false,
+    copied: null,
   });
 };
+/** A lost session needs its login again, and the vault has it. */
+export const WAITING = "The vault is locked. This connects again as soon as it is open.";
 
 /** What can be dragged around: a whole tab, or one pane of a split tab. */
 export type Moving = { tab: string } | { view: string };
@@ -636,6 +738,117 @@ export function broadcastTargets(from: string): string[] {
   return tab ? viewsIn(tab.layout).filter((id) => s.views[id]?.kind === "terminal") : [from];
 }
 
+// Tabs that come back
+
+/** How a tab is written down. Connections that are not saved cannot come back. */
+export function paneOf(layout: Layout, views: Record<string, View>): Pane | null {
+  if ("view" in layout) {
+    const view = views[layout.view];
+    if (!view?.nodeId) return null;
+    const how =
+      view.kind === "tunnel"
+        ? "tunnel"
+        : view.kind === "files" && view.node.protocol !== "sftp"
+          ? "sftp"
+          : view.as.view;
+    return { nodeId: view.nodeId, ...(how && { view: how }), ...(view.as.protocol && { protocol: view.as.protocol }) };
+  }
+  const [a, b] = [paneOf(layout.a, views), paneOf(layout.b, views)];
+  return a && b ? { dir: layout.dir, ratio: layout.ratio, a, b } : (a ?? b);
+}
+
+export const panesNow = () => get().tabs.flatMap((t) => paneOf(t.layout, get().views) ?? []);
+
+/** The connections in it that still exist. */
+export function nodesIn(pane: Pane, nodes: Node[]): Node[] {
+  if ("nodeId" in pane) return nodes.filter((n) => n.id === pane.nodeId && n.kind === "connection");
+  return [...nodesIn(pane.a, nodes), ...nodesIn(pane.b, nodes)];
+}
+
+type Placed = { layout: Layout; views: View[] };
+async function placePane(pane: Pane): Promise<Placed | null> {
+  if ("nodeId" in pane) {
+    const [entry] = nodesIn(pane, get().doc?.nodes ?? []);
+    const view = entry && (await prepare(entry, { view: pane.view, protocol: pane.protocol }));
+    return view ? { layout: { view: view.id }, views: [view] } : null;
+  }
+  const [a, b] = await Promise.all([placePane(pane.a), placePane(pane.b)]);
+  if (!a || !b) return a ?? b;
+  const { dir, ratio } = pane;
+  return { layout: { dir, ratio, a: a.layout, b: b.layout }, views: [...a.views, ...b.views] };
+}
+
+/** Opens tabs as they were written down, next to the ones that are open. */
+export async function openPanes(panes: Pane[]) {
+  const placed = (await Promise.all(panes.map(placePane))).filter((p) => p !== null);
+  if (!placed.length) return toast("None of these connections exist any more.", "bad");
+  const added: Tab[] = placed.map(({ layout, views }) => ({
+    id: crypto.randomUUID(),
+    layout,
+    focus: views[0].id,
+  }));
+  set((s) => ({
+    views: { ...s.views, ...Object.fromEntries(placed.flatMap((p) => p.views).map((v) => [v.id, v])) },
+    tabs: [...s.tabs, ...added],
+    active: added[0].id,
+    section: null,
+  }));
+}
+
+/** The vault whose last tabs were looked at. Only its file gets the tabs of now. */
+let tabsOf: number | null = null;
+let written = "";
+async function loadTabs() {
+  const { status } = get();
+  if (!status?.unlocked || status.temporary) return;
+  if (tabsOf !== status.owner) {
+    const saved = await call<Pane[] | null>("tabs.load").catch(() => null);
+    tabsOf = status.owner;
+    written = JSON.stringify(saved ?? []);
+    const nodes = get().doc?.nodes ?? [];
+    const last = (saved ?? []).filter((pane) => nodesIn(pane, nodes).length);
+    if (last.length && !get().tabs.length) {
+      if (ui().restoreTabs) await openPanes(last);
+      else set({ lastTabs: last });
+    }
+  }
+  await saveTabs();
+}
+
+async function saveTabs() {
+  const { status, lastTabs } = get();
+  if (!status?.unlocked || status.temporary || tabsOf !== status.owner) return;
+  const tabs = panesNow();
+  // An empty window must not replace what someone may still want back.
+  const text = JSON.stringify(tabs);
+  if (text === written || (!tabs.length && lastTabs.length)) return;
+  written = text;
+  await call("tabs.save", { tabs }).catch(() => {
+    written = "";
+  });
+}
+
+let saving: ReturnType<typeof setTimeout> | undefined;
+useStore.subscribe((s, before) => {
+  if (s.tabs === before.tabs && s.lastTabs === before.lastTabs) return;
+  clearTimeout(saving);
+  saving = setTimeout(() => void saveTabs(), 1000);
+});
+
+export async function saveWorkspace() {
+  const tabs = panesNow();
+  if (!tabs.length) return toast("Open some saved connections first. A workspace remembers them as tabs.");
+  const name = await ask({
+    title: "Save the open tabs as a workspace",
+    message: "It opens them again together, split as they are now.",
+    confirm: "Save",
+    input: { label: "Name", value: "" },
+  });
+  if (!name?.trim()) return;
+  if (await attempt(() => saveItem("workspaces", { id: "", name: name.trim(), tabs })))
+    toast(`${name.trim()} is on the start page.`, "ok");
+}
+
 // Connections
 
 export function edit(node: Node | null) {
@@ -668,12 +881,13 @@ export async function removeNodes(ids: string[]) {
   const shared = nodes.find((n) => n.share)?.share;
   const title = nodes.length === 1 ? `Delete ${nodes[0].name}?` : `Delete ${nodes.length} entries?`;
   const message = `${folder ? "Everything inside goes too. " : ""}${
-    shared ? `This is for everyone in ${shareName(shared)}.` : "You can get it back from a vault backup."
+    shared ? `This is for everyone in ${shareName(shared)}.` : "It stays in the trash for 30 days."
   }`;
   if ((await ask({ title, message, confirm: "Delete", danger: true })) === null) return;
   await deleteItems(
     "nodes",
     nodes.map((n) => n.id),
+    nodes.length === 1 ? nodes[0].name : `${nodes.length} entries`,
   );
   set((s) => ({ selection: s.selection.filter((id) => !ids.includes(id)) }));
 }
@@ -700,6 +914,58 @@ export async function moveNodes(ids: string[], parent: string | null, order: num
     if ((await ask({ title, message: message.filter(Boolean).join(" "), confirm })) === null) return;
   }
   await attempt(() => call("node.move", { ids, parent, order }));
+}
+
+/** Copies connections. Their addresses go to the clipboard, so that they can be pasted elsewhere too. */
+export async function copyNodes(ids: string[]) {
+  const nodes = get().doc?.nodes.filter((n) => ids.includes(n.id)) ?? [];
+  if (!nodes.length) return;
+  const text = nodes.map((n) => (n.kind === "folder" ? n.name : targetOf(n) || n.name)).join("\n");
+  if (!(await attempt(async () => (await call("clipboard.write", { text }), true)))) return;
+  set({ nodeClip: { ids, text } });
+  toast(nodes.length === 1 ? `${nodes[0].name} copied.` : `${nodes.length} entries copied.`, "ok");
+}
+
+/** Puts copied connections into a folder. Text with addresses becomes new connections. */
+export async function pasteNodes(parent: string | null) {
+  const text = (await attempt(() => call<string>("clipboard.read"))) ?? "";
+  const { nodeClip, doc } = get();
+  if (!doc) return;
+  const share = shareAt(doc, parent);
+  const agreed = async (what: string) =>
+    !share ||
+    (await ask({
+      title: `Add ${what} to ${shareName(share)}?`,
+      message: "Everyone in it will have it, with the login that is saved in it.",
+      confirm: "Add",
+    })) !== null;
+  if (nodeClip && nodeClip.text === text) {
+    const many = nodeClip.ids.length;
+    const only = doc.nodes.find((n) => n.id === nodeClip.ids[0]);
+    if (!(await agreed(many === 1 ? (only?.name ?? "it") : `${many} entries`))) return;
+    const added = await attempt(() => call<string[]>("node.paste", { ids: nodeClip.ids, parent }));
+    if (!added) return;
+    await refresh();
+    set({ selection: added });
+    reveal(parent);
+    return;
+  }
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const found = lines.filter(Boolean).map((line) => parseQuick(line));
+  if (!found.length || found.length > 200 || found.some((n) => !n))
+    return toast("Copy some connections first, or addresses such as user@host, one per line.");
+  if (!(await agreed(found.length === 1 ? found[0]?.name || "it" : `${found.length} connections`))) return;
+  const base = orderAt(doc.nodes, parent, null, true, new Set());
+  const added = await attempt(async () => {
+    const ids: string[] = [];
+    for (const [i, node] of found.entries()) ids.push(await saveItem("nodes", { ...node, parent, order: base + i }));
+    return ids;
+  });
+  if (!added) return;
+  await refresh();
+  set({ selection: added });
+  reveal(parent);
+  toast(added.length === 1 ? "One connection added." : `${added.length} connections added.`, "ok");
 }
 
 // Platforms
@@ -729,13 +995,19 @@ export function refreshPlatforms() {
   for (const n of get().doc?.nodes ?? []) if (n.platform?.autoRefresh) void refreshPlatform(n.id, true);
 }
 
-export type PowerAction = "start" | "shutdown" | "reboot" | "stop";
+export type PowerAction = "start" | "shutdown" | "reboot" | "stop" | "suspend";
 export async function switchPower(node: Node, action: PowerAction) {
   if (action === "stop") {
     const message = "This is like pulling the plug. What was not saved inside is lost.";
     if ((await ask({ title: `Stop ${node.name} at once?`, message, confirm: "Stop", danger: true })) === null) return;
   }
-  const done = { start: "is starting", shutdown: "is shutting down", reboot: "is restarting", stop: "was stopped" };
+  const done = {
+    start: "is starting",
+    shutdown: "is shutting down",
+    reboot: "is restarting",
+    stop: "was stopped",
+    suspend: "is being suspended",
+  };
   if (!(await attempt(async () => (await call("platform.power", { id: node.id, action }), true)))) return;
   toast(`${node.name} ${done[action]}.`, "ok");
   const platform = node.remote?.platformId;

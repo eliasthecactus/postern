@@ -9,10 +9,12 @@ src-tauri/           the shell: windows, menus, updates
    │
 crates/core/         the engine
    ├── vault/        the encrypted file
-   ├── session/      ssh, sftp, rdp, vnc, telnet, serial, pty
+   ├── beside.rs     history and open tabs, in a file next to it
+   ├── recording.rs  what terminals showed, encrypted
+   ├── session/      ssh, files, rdp, vnc, telnet, serial, pty
    ├── pam/          delinea, cyberark, hashicorp, op and bw
    ├── import/       other tools' files
-   ├── platform/     guacamole, proxmox, vsphere
+   ├── platform/     guacamole, proxmox, vsphere, and the programs of docker, kubernetes, hyper-v and the clouds
    ├── share/        shared vaults: merging, rules, the connection to the server
    └── net/          tcp, proxies, tls
 crates/biometry/     Touch ID (in Swift, Apple offers nothing else) and Windows Hello

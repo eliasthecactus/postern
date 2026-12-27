@@ -1,13 +1,18 @@
-# Guacamole, Proxmox, vCenter
+# Platforms
 
 A **platform** is a folder that fills itself: Postern signs in to the system, asks what is there and shows it as entries. Add one with the platform button above the tree, or with a right click on a folder.
 
-| | Guacamole | Proxmox VE | vCenter, ESXi |
-|---|---|---|---|
-| Shows | The connections your account may use | Machines, containers and nodes | Machines, in their folders |
-| Double click | Opens the connection | Opens the console | Connects with SSH or RDP |
-| Console | The connection itself | In a tab | VMware Remote Console, or the browser |
-| Start, shut down, restart, stop | | Yes | Yes |
+| | Shows | Double click | Console | Power switches |
+|---|---|---|---|---|
+| **Guacamole** | The connections your account may use | Opens the connection | The connection itself | |
+| **Proxmox VE** | Machines, containers and nodes | Opens the console | In a tab | Yes |
+| **vCenter, ESXi** | Machines, in their folders | Connects with SSH or RDP | VMware Remote Console, or the browser | Yes |
+| **Hyper-V** | Machines | Opens the screen | In a tab | Yes |
+| **Docker, Podman** | Containers, grouped by their project | Opens a shell | | Yes |
+| **Kubernetes** | Pods, grouped by namespace | Opens a shell | | |
+| **Amazon EC2, Azure, Google Cloud** | Machines | Connects with SSH or RDP | | Yes |
+
+The first three have an address and a sign-in of their own. For the others, Postern uses [their own programs](#docker-kubernetes-hyper-v-and-the-clouds).
 
 ## Two logins
 
@@ -56,6 +61,30 @@ VMware's console protocol is not public, so consoles open in one of VMware's own
 
 A free ESXi licence allows reading but not switching machines on or off.
 
+## Docker, Kubernetes, Hyper-V and the clouds
+
+For these, Postern runs the program that you would use yourself, with the sign-in it already has. No password or key of them gets into the vault.
+
+| | Program | Before the first time |
+|---|---|---|
+| Docker, Podman | `docker`, or enter `podman` | |
+| Kubernetes | `kubectl` | A context that works in a terminal |
+| Hyper-V | `powershell`, with its Hyper-V module | Rights to manage Hyper-V |
+| Amazon EC2 | `aws` | `aws configure` or `aws sso login` |
+| Azure | `az` | `az login` |
+| Google Cloud | `gcloud` | `gcloud auth login` |
+
+- **Where it runs** is up to you: on this computer, or on a server that you have as an SSH connection. So Docker on a server needs nothing on your side, and neither does a Hyper-V host with OpenSSH.
+- **Context, profile, region, subscription or project** choose what is shown. Left empty, the program decides, as it does in a terminal.
+- **Containers and pods** open with `bash` if they have it, otherwise with `sh`. If a pod has several containers, each has its own entry.
+- **Machines** connect with SSH or RDP to their public address, or to the private one if they have no other. Set a jump host under **Route** if that one is only reachable from inside.
+- **Shut down** releases a machine on Azure, because one that is only stopped still costs money.
+- When you enter a program yourself, Postern asks before it runs it for the first time.
+
+### The screen of a Hyper-V machine
+
+It is a remote desktop on the Hyper-V host itself, on port 2179, so the **login of the folder** is the one of the host. It also shows a machine that does not start. **Enhanced session** gives clipboard and a size that follows the window, if the machine is ready for it.
+
 ## Certificates
 
 Proxmox and ESXi usually have a certificate that they made themselves. Postern shows its fingerprint once and remembers it, as it does for [servers](/security#on-the-way-to-a-server). A certificate from a known authority is accepted without a question.
@@ -63,5 +92,5 @@ Proxmox and ESXi usually have a certificate that they made themselves. Postern s
 A platform is reached through the jump host or proxy that is set under **Route**, and so is every machine in it.
 
 ::: warning How far this is tested
-Guacamole is tested with a real server (1.6.0), and vCenter with VMware's own API simulator. **Proxmox** is tested only against a stand-in that was written from the public API documentation. [Tell us](https://github.com/eliasthecactus/postern/issues) what does not work with yours.
+Guacamole and Proxmox VE were tried with real servers, Docker with a real engine, and vCenter with VMware's own API simulator. **Hyper-V, Kubernetes, Amazon, Azure and Google Cloud** were tested only with recorded answers of their programs. [Tell us](https://github.com/eliasthecactus/postern/issues) what does not work with yours.
 :::

@@ -33,4 +33,37 @@ Installed apps can never be updated again, and everybody has to install the next
 
 ## Certificates
 
-The builds are not signed by Apple or Microsoft. To change that, add the secrets that [Tauri describes](https://tauri.app/distribute/sign/macos/) to the environment `release`, and pass them to the build step in `.github/workflows/release.yml`.
+Without certificates from Apple and Microsoft, the systems [warn at the first start](/guide/install#the-warning-at-the-first-start). The release workflow is ready for both: add the values below to the GitHub environment `release`, and the next release is signed. `scripts/signing.sh` hands them on. If only some of them are there, the build stops and names the one that is missing.
+
+### Apple
+
+Needs a membership in the Apple Developer Program. Create a certificate of the kind **Developer ID Application**, and a key with the role Developer under App Store Connect › Users and Access › Integrations.
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | The certificate with its private key as `.p12`, in Base64: `base64 -i certificate.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of that file |
+| `APPLE_SIGNING_IDENTITY` | Its name, such as `Developer ID Application: Anna Example (ABCDE12345)` |
+| `APPLE_API_ISSUER` | The issuer ID above the list of keys |
+| `APPLE_API_KEY` | The ID of the key |
+| `APPLE_API_KEY_P8` | The content of the `.p8` file, which can be downloaded only once |
+
+### Windows
+
+Needs an account for [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/) with a certificate profile, and an app registration that has the role **Artifact Signing Certificate Profile Signer** there.
+
+| Secret | Value |
+|---|---|
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | The app registration |
+
+| Variable | Value |
+|---|---|
+| `AZURE_SIGNING_ENDPOINT` | The address for the region, such as `https://weu.codesigning.azure.net` |
+| `AZURE_SIGNING_ACCOUNT` | The name of the account |
+| `AZURE_SIGNING_PROFILE` | The name of the certificate profile |
+
+Windows may still warn for a while, until enough people have installed a signed version.
+
+::: tip After the first signed release
+Install it from the release page on a clean Mac and a clean Windows. Then change [Install](/guide/install), the README and the part about "damaged" in [the help](/troubleshooting#the-app), which describe the warnings. On a Mac that already has Postern, the system may ask once more about the keychain and the microphone, because the signature is a different one.
+:::

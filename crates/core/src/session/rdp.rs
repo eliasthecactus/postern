@@ -4,6 +4,9 @@
 //! `[kind, 0, x, y, width, height]` (kind as one byte, the rest as u16) followed by RGBA pixels.
 //! Kind 1 is a screen region, kind 2 a pointer image whose hotspot takes the place of x and y.
 
+pub mod clip;
+pub mod devices;
+
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
@@ -11,31 +14,24 @@ use std::{
 };
 
 use ironrdp_client::{
-    config::{ClipboardType, ConfigBuilder, Destination, TransportKind},
+    config::{ClipboardType, ConfigBuilder, Destination, TransportKind, VmConnectMode},
     output_channel::output_channel,
     rdp::{AutoReconnectDecision, RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent},
-};
-use ironrdp_cliprdr::{
-    backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
-    pdu::{
-        ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse,
-        FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
-    },
 };
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
-use zeroize::Zeroizing;
 
+use self::clip::ClipboardShare;
 use super::{Input, Session};
 use crate::{
-    clipboard::Clipboard,
     error::{Error, Result},
-    model::{KnownHost, Login, Node},
+    model::{KnownHost, Login, Node, Protocol},
     net::tls,
     pam::Proxied,
+    platform::cli,
     prompt::Field,
     state::Core,
 };
@@ -89,18 +85,28 @@ fn even(size: u16) -> u16 {
 
 pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::Receiver<Input>) -> Result<()> {
     session.progress("Connecting");
-    let (node, mut resolved, behind) = match core.through_proxy(&session.node, Some(&session.id)).await? {
-        Some(Proxied { node, resolved, user }) => (node, resolved, Some(user)),
-        None => (session.node.clone(), core.resolve_login(&session.node, Some(&session.id)).await?, None),
+    let mut screen = None;
+    let (node, mut resolved, behind) = if session.node.protocol == Protocol::Hyperv {
+        let console = cli::console(core, session).await?;
+        screen = Some(Screen { vm: console.vm, enhanced: console.enhanced, own: console.login.is_none() });
+        (console.node, console.login.unwrap_or_default(), None)
+    } else {
+        match core.through_proxy(&session.node, Some(&session.id)).await? {
+            Some(Proxied { node, resolved, user }) => (node, resolved, Some(user)),
+            None => (session.node.clone(), core.resolve_login(&session.node, Some(&session.id)).await?, None),
+        }
     };
-    complete_login(core, session, &mut resolved.login).await?;
+    if screen.as_ref().is_none_or(|s| !s.own) {
+        complete_login(core, session, &mut resolved.login).await?;
+    }
     let user = behind.unwrap_or_else(|| resolved.login.username.clone());
     let bridge = core.loopback_bridge(session, &node).await?;
     // Certificates accepted for this session only, next to the pinned ones.
     let accepted: Arc<Mutex<HashSet<String>>> = Arc::default();
     loop {
         let refused: Refused = Arc::default();
-        let ended = connect(core, session, (&node, &resolved.login, &user), bridge, &accepted, &refused, &mut rx).await;
+        let who = (&node, &resolved.login, user.as_str());
+        let ended = connect(core, session, who, screen.as_ref(), bridge, &accepted, &refused, &mut rx).await;
         let Some((endpoint, fingerprint, why)) = refused.lock().unwrap().take() else { return ended };
         // The handshake stopped before any credential was sent. Ask, then start over.
         let (host, port) = split_endpoint(&endpoint, node.port_or_default());
@@ -115,6 +121,14 @@ pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::
         core.verify_identity(seen, Some(&session.id), &why).await?;
         accepted.lock().unwrap().insert(fingerprint);
     }
+}
+
+/// The screen of a machine on Hyper-V.
+struct Screen {
+    vm: String,
+    enhanced: bool,
+    /// Windows signs in to its own Hyper-V as the person at the keyboard.
+    own: bool,
 }
 
 type Refused = Arc<Mutex<Option<(String, String, String)>>>;
@@ -148,10 +162,12 @@ async fn complete_login(core: &Core, session: &Session, login: &mut Login) -> Re
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments, reason = "all of it is needed again for the second try")]
 async fn connect(
     core: &Arc<Core>,
     session: &Arc<Session>,
     (node, login, user): (&Node, &Login, &str),
+    screen: Option<&Screen>,
     bridge: Option<u16>,
     accepted: &Arc<Mutex<HashSet<String>>>,
     refused: &Refused,
@@ -209,15 +225,33 @@ async fn connect(
         .with_autologon(true)
         .with_administrative_session(options.admin_session)
         .with_keyboard_layout(options.keyboard_layout)
-        .with_clipboard(if options.clipboard { ClipboardType::Stub } else { ClipboardType::Disable })
+        // Not `Stub`, which would take the place of our own.
+        .with_clipboard(if options.clipboard { ClipboardType::Enable } else { ClipboardType::Disable })
         .with_connection_timeout(Duration::from_secs(60))
         .with_tcp_connect_attempt_timeout(Duration::from_secs(15));
     #[cfg(feature = "sound")]
     {
-        builder = builder.with_sound(options.sound);
+        builder = builder.with_sound(options.sound).with_audio_capture(options.microphone);
     }
+    let (devices, problems) = devices::prepare(options);
+    for message in problems {
+        session.event(json!({ "type": "notice", "message": message }));
+    }
+    builder = builder
+        .with_rdpdr(devices.is_some())
+        .with_ports(false)
+        .with_printers(devices.as_ref().is_some_and(|d| d.printers))
+        .with_smartcard(devices.as_ref().is_some_and(|d| d.smart_card));
     if !login.domain.is_empty() {
         builder = builder.with_domain(&login.domain);
+    }
+    if let Some(screen) = screen {
+        let mode = if screen.enhanced { VmConnectMode::Enhanced } else { VmConnectMode::Basic };
+        builder = builder.with_vmconnect_mode(&screen.vm, mode).with_credssp(true).with_administrative_session(false);
+        #[cfg(windows)]
+        {
+            builder = builder.with_vmconnect_current_user(screen.own);
+        }
     }
     if let Some(port) = bridge {
         builder = builder.with_initial_tcp_destination(Destination::from_parts("127.0.0.1", port));
@@ -246,15 +280,27 @@ async fn connect(
 
     let (tx, mut events) = output_channel(64);
     let config = builder.build().map_err(bad)?;
-    let remote_clipboard = ClipboardShare::new(core.clipboard.clone());
-    let client = RdpClient::new(config, tx).with_auto_reconnect(5).with_desktop_updates();
+    let mut client = RdpClient::new(config, tx).with_auto_reconnect(5).with_desktop_updates();
     let input = client.input_sender();
-    let client = if options.clipboard {
-        client
-            .with_cliprdr_backend_factory(Box::new(Factory { input: input.clone(), shared: remote_clipboard.clone() }))
-    } else {
-        client
-    };
+    let clipboard = options.clipboard.then(|| {
+        let (sender, view) = (input.clone(), Arc::downgrade(session));
+        let send = Box::new(move |message| {
+            let _ = sender.send_clipboard(message);
+        });
+        let report = Box::new(move |event| {
+            if let Some(session) = view.upgrade() {
+                session.event(event);
+            }
+        });
+        ClipboardShare::new(core.clipboard.clone(), options.clipboard_files, send, report)
+    });
+    if let Some(clipboard) = &clipboard {
+        client = client.with_cliprdr_backend_factory(Box::new(clip::Factory(clipboard.clone())));
+    }
+    session.clipboard.lock().unwrap().clone_from(&clipboard);
+    if let Some(devices) = devices {
+        client = client.with_rdpdr_backend_factory(devices.factory);
+    }
     // The client future is not `Send`, so it gets a thread with a small runtime of its own.
     let thread =
         std::thread::Builder::new().name("rdp".into()).spawn(
@@ -275,8 +321,7 @@ async fn connect(
                     let events = value.as_array().cloned().unwrap_or_else(|| vec![value]);
                     for event in events {
                         if let Ok(event) = serde_json::from_value::<ViewInput>(event) {
-                            let share = options.clipboard.then_some(&*remote_clipboard);
-                            handle_input(event, &mut keys, &input, options.dynamic_size, share);
+                            handle_input(event, &mut keys, &input, options.dynamic_size, clipboard.as_ref());
                         }
                     }
                 }
@@ -419,7 +464,7 @@ fn handle_input(
     keys: &mut Database,
     input: &RdpInputSender,
     resizable: bool,
-    clipboard: Option<&ClipboardShare>,
+    clipboard: Option<&Arc<ClipboardShare>>,
 ) {
     let operation = match event {
         ViewInput::Move { x, y } => Operation::MouseMove(MousePosition { x, y }),
@@ -459,8 +504,9 @@ fn handle_input(
             return;
         }
         ViewInput::Clipboard => {
-            if let Some(formats) = clipboard.and_then(ClipboardShare::take) {
-                let _ = input.send_clipboard(ClipboardMessage::SendInitiateCopy(formats));
+            // A large picture or a folder with many files takes a moment.
+            if let Some(clipboard) = clipboard.cloned() {
+                std::thread::spawn(move || clipboard.turn());
             }
             return;
         }
@@ -471,148 +517,9 @@ fn handle_input(
     }
 }
 
-// Clipboard: text in both directions. The server may ask for the text at any time, not only on paste, so it is
-// given what was there when the user last turned to the remote desktop, and nothing that was copied since. Secrets
-// copied from the vault are left out altogether. Nothing the server sends makes us read the clipboard.
-
-const UNICODE: ClipboardFormat = ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT);
-const CLIPBOARD_LIMIT: usize = 16 * 1024 * 1024;
-
-struct ClipboardShare {
-    local: Arc<Clipboard>,
-    /// What the server may have.
-    offered: Mutex<Option<Zeroizing<String>>>,
-    /// The last text taken from the server, so it is not offered straight back.
-    from_server: Mutex<String>,
-}
-
-impl std::fmt::Debug for ClipboardShare {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClipboardShare")
-    }
-}
-
-impl ClipboardShare {
-    fn new(local: Arc<Clipboard>) -> Arc<Self> {
-        Arc::new(Self { local, offered: Mutex::default(), from_server: Mutex::default() })
-    }
-
-    /// Reads the clipboard because the user turned to the desktop. `None` if there is nothing new for the server.
-    fn take(&self) -> Option<Vec<ClipboardFormat>> {
-        let text = self.local.read_to_share();
-        let fresh = !text.is_empty() && text.len() < CLIPBOARD_LIMIT && text != *self.from_server.lock().unwrap();
-        *self.offered.lock().unwrap() = fresh.then(|| text.into());
-        fresh.then(|| vec![UNICODE])
-    }
-
-    /// What was offered already, for a server that asks again.
-    fn offered(&self) -> Vec<ClipboardFormat> {
-        self.offered.lock().unwrap().iter().map(|_| UNICODE).collect()
-    }
-}
-
-struct Factory {
-    input: RdpInputSender,
-    shared: Arc<ClipboardShare>,
-}
-
-impl CliprdrBackendFactory for Factory {
-    fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
-        Box::new(TextClipboard { input: self.input.clone(), shared: self.shared.clone() })
-    }
-}
-
-#[derive(Debug)]
-struct TextClipboard {
-    input: RdpInputSender,
-    shared: Arc<ClipboardShare>,
-}
-
-ironrdp_core::impl_as_any!(TextClipboard);
-
-impl TextClipboard {
-    fn send(&self, message: ClipboardMessage) {
-        let _ = self.input.send_clipboard(message);
-    }
-
-    fn offer(&self) {
-        self.send(ClipboardMessage::SendInitiateCopy(self.shared.offered()));
-    }
-}
-
-impl CliprdrBackend for TextClipboard {
-    fn temporary_directory(&self) -> &str {
-        ".cliprdr"
-    }
-
-    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
-        ClipboardGeneralCapabilityFlags::empty()
-    }
-
-    fn on_ready(&mut self) {
-        self.offer();
-    }
-
-    fn on_request_format_list(&mut self) {
-        self.offer();
-    }
-
-    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
-
-    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
-        if formats.iter().any(|f| f.id == ClipboardFormatId::CF_UNICODETEXT) {
-            self.send(ClipboardMessage::SendInitiatePaste(ClipboardFormatId::CF_UNICODETEXT));
-        }
-    }
-
-    fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        let offered = self.shared.offered.lock().unwrap().clone();
-        let response = match offered.filter(|_| request.format == ClipboardFormatId::CF_UNICODETEXT) {
-            Some(text) => {
-                OwnedFormatDataResponse::new_unicode_string(&text.replace("\r\n", "\n").replace('\n', "\r\n"))
-            }
-            None => OwnedFormatDataResponse::new_error(),
-        };
-        self.send(ClipboardMessage::SendFormatData(response));
-    }
-
-    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        if response.is_error() || response.data().len() > CLIPBOARD_LIMIT {
-            return;
-        }
-        if let Ok(text) = response.to_unicode_string() {
-            let text = text.trim_end_matches('\0').replace("\r\n", "\n");
-            *self.shared.from_server.lock().unwrap() = text.clone();
-            let _ = self.shared.local.write(&text);
-        }
-    }
-
-    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
-    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
-    fn on_lock(&mut self, _: LockDataId) {}
-    fn on_unlock(&mut self, _: LockDataId) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_server_that_asks_again_gets_nothing_new() {
-        let local = Clipboard::in_memory();
-        let shared = ClipboardShare::new(local.clone());
-        let offered = || shared.offered.lock().unwrap().as_ref().map(|t| t.to_string());
-        local.write("for the desktop").unwrap();
-        assert!(shared.offered().is_empty(), "nothing before the user turns to the desktop");
-        assert!(shared.take().is_some());
-        local.write("copied later, for something else").unwrap();
-        assert_eq!(shared.offered().len(), 1);
-        assert_eq!(offered().as_deref(), Some("for the desktop"));
-        // A password from the vault stays here even when the user turns to the desktop.
-        local.write_secret(Zeroizing::new("hunter2".into()), 0).unwrap();
-        assert!(shared.take().is_none());
-        assert_eq!(offered(), None);
-    }
 
     #[test]
     fn pixels_become_opaque_rgba() {

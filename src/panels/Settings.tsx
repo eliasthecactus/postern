@@ -5,11 +5,13 @@ import {
   ClipboardList,
   Clock,
   Copy,
+  FileClock,
   Fingerprint,
   HardDrive,
   KeyRound,
   Palette,
   Pencil,
+  Play,
   Plus,
   ShieldCheck,
   SquareTerminal,
@@ -69,9 +71,12 @@ import {
   TextField,
 } from "../ui/kit";
 import { fontStack } from "../views/TerminalView";
+import { Backups } from "./Backups";
 import { LoginFields, PamFields } from "./Editor";
 import { strength } from "./LockScreen";
+import { RecordingsPage } from "./Recordings";
 import { ShareField, Shares, ShareTag } from "./Shares";
+import { TrashPage } from "./Trash";
 
 const NAV: { group: string; items: { id: Section; label: string; icon: typeof Palette }[] }[] = [
   {
@@ -83,6 +88,8 @@ const NAV: { group: string; items: { id: Section; label: string; icon: typeof Pa
       { id: "snippets", label: "Snippets", icon: ClipboardList },
       { id: "hosts", label: "Known hosts", icon: Fingerprint },
       { id: "history", label: "History", icon: Clock },
+      { id: "recordings", label: "Recordings", icon: FileClock },
+      { id: "trash", label: "Trash", icon: Trash2 },
       { id: "transfer", label: "Import and export", icon: Upload },
     ],
   },
@@ -175,12 +182,16 @@ function Body({
       return <Hosts doc={doc} title={title} />;
     case "history":
       return <History doc={doc} title={title} />;
+    case "recordings":
+      return <RecordingsPage title={title} />;
+    case "trash":
+      return <TrashPage doc={doc} title={title} />;
     case "transfer":
       return <ImportExport doc={doc} title={title} />;
     case "appearance":
       return <Appearance title={title} />;
     case "terminal":
-      return <Sessions title={title} />;
+      return <Sessions settings={settings} title={title} />;
     case "security":
       return <Security settings={settings} title={title} />;
     case "vault":
@@ -193,7 +204,7 @@ type Title = (text: string, about?: ReactNode, action?: ReactNode) => ReactNode;
 
 async function remove(collection: string, item: { id: string; name: string }, message?: string) {
   if ((await ask({ title: `Delete ${item.name}?`, message, confirm: "Delete", danger: true })) !== null)
-    await deleteItems(collection, [item.id]);
+    await deleteItems(collection, [item.id], item.name);
 }
 
 type SheetProps<T> = {
@@ -755,10 +766,13 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
       {title(
         "Snippets",
         "Commands you type often, one click away in the bar below every terminal.",
-        <Button tone="primary" onClick={() => setEditing(blank)}>
-          <Plus size={14} />
-          New snippet
-        </Button>,
+        <>
+          <Button onClick={() => setStore({ runner: { ids: [], body: "" } })}>Run on many servers…</Button>
+          <Button tone="primary" onClick={() => setEditing(blank)}>
+            <Plus size={14} />
+            New snippet
+          </Button>
+        </>,
       )}
       {doc.snippets.length ? (
         <div className="list">
@@ -771,6 +785,12 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
                 </div>
                 <div className="faint ellipsis mono">{s.body}</div>
               </div>
+              <IconButton
+                label={`Run ${s.name} on many servers`}
+                onClick={() => setStore({ runner: { ids: [], body: s.body } })}
+              >
+                <Play size={15} />
+              </IconButton>
               <IconButton label={`Edit ${s.name}`} onClick={() => setEditing(s)}>
                 <Pencil size={15} />
               </IconButton>
@@ -800,7 +820,13 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
           {(s, change) => (
             <>
               <TextField label="Name" autoFocus value={s.name} onChange={(name) => change({ name })} />
-              <TextArea label="Text" mono value={s.body} onChange={(body) => change({ body })} />
+              <TextArea
+                label="Text"
+                mono
+                value={s.body}
+                onChange={(body) => change({ body })}
+                hint="{host}, {port}, {username}, {domain} and {name} are filled in from the connection. {ask:Service} asks you for a value first."
+              />
               <Switch
                 label="Press Enter afterwards"
                 checked={s.sendEnter}
@@ -815,13 +841,79 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
   );
 }
 
+/** An authority that signs the keys of servers, so that nobody has to compare fingerprints. */
+function Authority({ onClose }: { onClose: () => void }) {
+  const [hosts, setHosts] = useState("");
+  const [key, setKey] = useState("");
+  const [error, setError] = useState("");
+  return (
+    <Modal label="Trust an authority" onClose={onClose}>
+      <form
+        className="dialog"
+        style={{ width: 540 }}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            await call("host.trust", { hosts, key });
+            onClose();
+          } catch (e) {
+            setError(errorOf(e).message);
+          }
+        }}
+      >
+        <div className="head">
+          <h2>Trust an authority</h2>
+          <p className="muted">
+            Servers whose SSH host key it has signed are accepted without a question. It can vouch for every server that
+            matches, so name only the ones it is responsible for.
+          </p>
+        </div>
+        <div className="content">
+          <TextField
+            label="Hosts"
+            mono
+            autoFocus
+            placeholder="*.example.com, !test.example.com"
+            value={hosts}
+            onChange={setHosts}
+            hint="Separated by commas. * stands for any text, and ! leaves something out."
+          />
+          <TextArea
+            label="Public key of the authority"
+            mono
+            rows={3}
+            placeholder="ssh-ed25519 AAAA…"
+            value={key}
+            onChange={setKey}
+          />
+        </div>
+        <div className="actions">
+          <span className="grow" role="alert" style={{ color: "var(--bad)" }}>
+            {error}
+          </span>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" tone="primary" disabled={!hosts.trim() || !key.trim()}>
+            Trust it
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function Hosts({ doc, title }: { doc: Doc; title: Title }) {
+  const [adding, setAdding] = useState(false);
   return (
     <>
       {title(
         "Known hosts",
         "SSH host keys and server certificates you have trusted. Postern warns you when one of them changes.",
+        <Button onClick={() => setAdding(true)}>
+          <Plus size={14} />
+          Trust an authority
+        </Button>,
       )}
+      {adding && <Authority onClose={() => setAdding(false)} />}
       {doc.knownHosts.length ? (
         <table className="table">
           <thead>
@@ -839,10 +931,11 @@ function Hosts({ doc, title }: { doc: Doc; title: Title }) {
               .map((k) => (
                 <tr key={k.id}>
                   <td className="selectable">
-                    {k.host}:{k.port}
+                    {k.host}
+                    {k.port > 0 && `:${k.port}`}
                   </td>
                   <td className="muted">
-                    {k.scheme.toUpperCase()} {k.algorithm}
+                    {k.scheme === "ssh-ca" ? "SSH authority" : k.scheme.toUpperCase()} {k.algorithm}
                   </td>
                   <td className="mono faint selectable" style={{ overflowWrap: "anywhere" }}>
                     {k.fingerprint}
@@ -876,6 +969,16 @@ function Hosts({ doc, title }: { doc: Doc; title: Title }) {
   );
 }
 
+const OUTCOMES: Record<string, string> = {
+  connected: "Open",
+  closed: "Ended",
+  failed: "Lost",
+  // Another program shows it, and does not say when it ends.
+  opened: "Handed over",
+  // The app ended before the session did.
+  unknown: "Ended with the app",
+};
+
 function History({ doc, title }: { doc: Doc; title: Title }) {
   const clear = async () => {
     if (
@@ -892,7 +995,7 @@ function History({ doc, title }: { doc: Doc; title: Title }) {
     <>
       {title(
         "History",
-        "The last 500 connections. Kept in the encrypted vault only.",
+        "The last 500 connections, in an encrypted file next to the vault.",
         <Button disabled={!doc.history.length} onClick={clear}>
           Clear
         </Button>,
@@ -930,8 +1033,7 @@ function History({ doc, title }: { doc: Doc; title: Title }) {
                     className={h.outcome === "failed" ? "" : "muted"}
                     style={h.outcome === "failed" ? { color: "var(--bad)" } : undefined}
                   >
-                    {{ connected: h.endedAt ? "Ended" : "Open", closed: "Ended", failed: "Lost" }[h.outcome] ??
-                      h.outcome}
+                    {OUTCOMES[h.outcome] ?? h.outcome}
                   </td>
                 </tr>
               );
@@ -1155,9 +1257,10 @@ function Appearance({ title }: { title: Title }) {
   );
 }
 
-function Sessions({ title }: { title: Title }) {
+function Sessions({ settings, title }: { settings: SettingsType; title: Title }) {
   const ui = useUi();
-  const logDir = useStore((s) => s.settings?.logDir ?? null);
+  const temporary = useStore((s) => !!s.status?.temporary);
+  const { logDir } = settings;
   return (
     <>
       {title("Sessions")}
@@ -1219,19 +1322,44 @@ function Sessions({ title }: { title: Title }) {
         value={ui.scrollback}
         onChange={(v) => set({ scrollback: v ?? 10000 })}
       />
+      {!temporary && (
+        <Switch
+          label="Open the tabs from last time"
+          hint="Right after unlocking. Otherwise the start page offers them."
+          checked={ui.restoreTabs}
+          onChange={(restoreTabs) => set({ restoreTabs })}
+        />
+      )}
+      <TextField
+        label="Your own editor (optional)"
+        mono
+        placeholder="The usual one for each kind of file"
+        value={settings.editor}
+        onChange={(editor) => void patchSettings({ editor })}
+        hint="The program that opens files of a server with “Edit in my own editor”. What you save there is uploaded."
+      />
       <div className="setting-group">
-        <h2>Session logs</h2>
-        <p className="muted">Recording is switched on per connection. The files are not encrypted.</p>
+        <h2>Recordings</h2>
+        <p className="muted">
+          Recording is switched on per connection, or in the bar below a terminal. You find and play them under
+          Recordings.
+        </p>
+        <Switch
+          label="Keep them as plain text"
+          hint="Other programs can read the files then, and so can everyone else who gets hold of them. Otherwise only your vault opens them. Affects new recordings."
+          checked={settings.logsReadable}
+          onChange={(logsReadable) => void patchSettings({ logsReadable })}
+        />
         <div className="with-button">
           <input
             className="input mono"
             readOnly
-            aria-label="Folder for logs"
+            aria-label="Folder for recordings"
             value={logDir ?? "Next to the settings"}
           />
           <Button
             onClick={async () => {
-              const path = await pickFolder("Keep logs in");
+              const path = await pickFolder("Keep recordings in");
               if (path) await patchSettings({ logDir: path });
             }}
           >
@@ -1279,6 +1407,14 @@ function Security({ settings, title }: { settings: SettingsType; title: Title })
             [240, "4 hours"],
             [0, "Never"],
           ].map(([v, label]) => ({ value: String(v), label: String(label) }))}
+        />
+      )}
+      {!status?.temporary && (
+        <Switch
+          label="Lock together with the computer"
+          hint="As soon as the screen is locked or the computer goes to sleep."
+          checked={settings.lockWithComputer}
+          onChange={(lockWithComputer) => void patchSettings({ lockWithComputer })}
         />
       )}
       <SelectField
@@ -1407,15 +1543,12 @@ function VaultFile({ title }: { title: Title }) {
     <>
       {title("Vault file")}
       {path("Vault", info?.path)}
-      {path("Backups", info?.backups)}
-      <p className="muted">
-        A backup is made at most once an hour, before the vault changes. The last 20 are kept. To restore one, open it
-        as a vault with the password it had at that time.
-      </p>
+      {path("Folder of the backups", info?.backups)}
       <p className="note">
         You can keep the vault in a synced folder and open it on several computers. Changes from the other side are
         picked up on their own, and the file is encrypted before it leaves the app.
       </p>
+      <Backups />
     </>
   );
 }

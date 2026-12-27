@@ -25,9 +25,24 @@ export const PROTOCOLS: Record<Protocol, { label: string; short: string; port: n
   app: { label: "External program", short: "APP", port: null, host: true },
   guacamole: { label: "Guacamole", short: "GUAC", port: null, host: false },
   proxmox: { label: "Proxmox console", short: "PVE", port: null, host: false },
+  container: { label: "Container shell", short: "CTR", port: null, host: false },
+  hyperv: { label: "Hyper-V console", short: "HV", port: null, host: false },
 };
 
-export const PLATFORMS: Record<PlatformKind, { label: string; urlHint: string; what: string }> = {
+/** These exist only for what a platform reported. */
+export const CONSOLES: Protocol[] = ["guacamole", "proxmox", "container", "hyperv"];
+
+type PlatformInfo = {
+  label: string;
+  what: string;
+  /** An example of its address. Without one it is reached with a command-line program. */
+  urlHint?: string;
+  /** The program that is run for it. */
+  program?: string;
+  scope?: { label: string; hint: string };
+  area?: { label: string; hint: string };
+};
+export const PLATFORMS: Record<PlatformKind, PlatformInfo> = {
   guacamole: {
     label: "Guacamole",
     urlHint: "https://guacamole.example.com/guacamole",
@@ -43,16 +58,58 @@ export const PLATFORMS: Record<PlatformKind, { label: string; urlHint: string; w
     urlHint: "https://vcenter.example.com",
     what: "Shows the machines with their power switches, and connects with SSH or RDP.",
   },
+  hyperv: {
+    label: "Hyper-V",
+    what: "Shows the machines of a Hyper-V server with their screens and power switches. Needs the Hyper-V module of PowerShell where it runs.",
+    program: "powershell",
+    scope: { label: "Server (optional)", hint: "The computer where the program runs" },
+  },
+  docker: {
+    label: "Docker or Podman",
+    what: "Shows the containers and opens a shell in them. Uses the docker program.",
+    program: "docker",
+    scope: { label: "Context (optional)", hint: "The current one" },
+  },
+  kubernetes: {
+    label: "Kubernetes",
+    what: "Shows the pods and opens a shell in them. Uses kubectl and the way it signs in.",
+    program: "kubectl",
+    scope: { label: "Context (optional)", hint: "The current one" },
+    area: { label: "Namespace (optional)", hint: "All of them" },
+  },
+  aws: {
+    label: "Amazon EC2",
+    what: "Shows the instances, connects with SSH or RDP, and starts and stops them. Uses the aws program and the way it signs in.",
+    program: "aws",
+    scope: { label: "Profile (optional)", hint: "default" },
+    area: { label: "Region (optional)", hint: "eu-central-2" },
+  },
+  azure: {
+    label: "Azure",
+    what: "Shows the virtual machines, connects with SSH or RDP, and starts and stops them. Uses the az program and the way it signs in.",
+    program: "az",
+    scope: { label: "Subscription (optional)", hint: "The current one" },
+  },
+  gcloud: {
+    label: "Google Cloud",
+    what: "Shows the virtual machines, connects with SSH or RDP, and starts and stops them. Uses the gcloud program and the way it signs in.",
+    program: "gcloud",
+    scope: { label: "Project (optional)", hint: "The current one" },
+  },
 };
 
 export const newPlatform = (kind: PlatformKind): Platform => ({
   kind,
   url: "",
-  auth: { mode: "inline", ...emptyLogin() },
+  auth: PLATFORMS[kind].urlHint ? { mode: "inline", ...emptyLogin() } : { mode: "none" },
   ownAuth: null,
   apiToken: false,
   insecure: false,
   autoRefresh: true,
+  runOn: null,
+  program: "",
+  scope: "",
+  area: "",
 });
 
 export const COLORS = ["#e5675a", "#e58f3e", "#d8b13a", "#5fb878", "#3fb3a9", "#5b9be6", "#8d7fe8", "#d06fb0"];
@@ -65,6 +122,7 @@ export const emptyLogin = (): Login => ({
   password: none(),
   privateKey: none(),
   passphrase: none(),
+  certificate: "",
   useAgent: false,
   totp: none(),
 });
@@ -101,12 +159,18 @@ export function newNode(kind: Node["kind"], parent: string | null, protocol: Pro
       height: 900,
       scale: 100,
       clipboard: true,
+      clipboardFiles: true,
       sound: true,
       nla: true,
       adminSession: false,
       keyboardLayout: 0,
       gateway: { host: "", preferDirect: false, credentialId: "" },
       external: false,
+      allMonitors: false,
+      drives: [],
+      printers: false,
+      smartCard: false,
+      microphone: false,
     },
     vnc: { viewOnly: false, shared: true, quality: null },
     serial: { device: "", baud: 115200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" },
@@ -275,6 +339,8 @@ export function targetOf(node: Node): string {
     case "guacamole":
       return node.remote?.tags[0]?.toUpperCase() ?? "";
     case "proxmox":
+    case "hyperv":
+    case "container":
       return node.host;
     case "serial":
       return node.serial.device;

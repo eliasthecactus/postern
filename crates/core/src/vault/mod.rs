@@ -3,6 +3,7 @@
 pub mod crypto;
 
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -15,13 +16,16 @@ use zeroize::Zeroizing;
 use self::crypto::{Kdf, Key, Sealed};
 use crate::{
     error::{Error, Result},
-    model::{Document, new_id, now},
+    model::{Auth, Credential, CredentialSource, Document, Node, Protocol, new_id, now},
 };
 
 const FORMAT: &str = "postern-vault";
 /// The newest version that this app understands, see [`version_for`].
-const VERSION: u32 = 2;
-const BACKUPS_KEPT: usize = 20;
+const VERSION: u32 = 3;
+/// The latest backups are all kept. Of the older ones, one of each day and then one of each month stays.
+const BACKUPS_KEPT: usize = 10;
+const DAILY_BACKUPS: i64 = 30;
+const MONTHLY_BACKUPS: i64 = 366;
 const BACKUP_INTERVAL: i64 = 3600;
 pub const MIN_PASSWORD: usize = 10;
 
@@ -85,6 +89,26 @@ impl VaultFile {
 /// The oldest version of the format that can hold this. An app that does not know a feature would drop it when
 /// it saves, so it must not open the file. Vaults without the feature stay open to it.
 fn version_for(doc: &Document) -> u32 {
+    // Since 0.4.0: workspaces, recordings, SSH certificates, what a remote desktop gets of this computer, containers and
+    // more platforms. The trash is left out: it would shut an older app out after everything that is deleted.
+    let certificate = |auth: &Auth| matches!(auth, Auth::Inline { login } if !login.certificate.is_empty());
+    let new_node = |n: &Node| {
+        certificate(&n.auth)
+            || n.own_auth.as_ref().is_some_and(certificate)
+            || !n.rdp.drives.is_empty()
+            || (n.rdp.printers || n.rdp.smart_card || n.rdp.microphone || n.rdp.all_monitors || !n.rdp.clipboard_files)
+            || matches!(n.protocol, Protocol::Container | Protocol::Hyperv)
+            || n.platform.as_ref().is_some_and(|p| p.kind.runs_commands())
+    };
+    let new_credential =
+        |c: &Credential| matches!(&c.source, CredentialSource::Login { login } if !login.certificate.is_empty());
+    if doc.recorded
+        || !doc.workspaces.is_empty()
+        || doc.nodes.iter().any(new_node)
+        || doc.credentials.iter().any(new_credential)
+    {
+        return 3;
+    }
     // Since 0.2.0: shared vaults and platforms.
     if doc.shares.is_empty() && doc.nodes.iter().all(|n| n.platform.is_none()) { 1 } else { 2 }
 }
@@ -98,6 +122,17 @@ pub enum Origin {
     Server,
     /// A system that reports its machines.
     Platform,
+    /// The trash or a backup. It needs the same rights as a change of ours, but others may have had their hands on
+    /// it in the meantime, so it does not count as seen.
+    Restored,
+}
+
+/// An earlier state of the vault.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backup {
+    pub stamp: i64,
+    pub size: u64,
 }
 
 /// An unlocked vault. Dropping it wipes the key.
@@ -301,7 +336,7 @@ impl Vault {
                 &VaultFile::payload_aad(version, &self.id, revision, &self.kdf, &self.wrapped),
             )?,
         };
-        back_up(&path)?;
+        back_up(&path, false)?;
         write_atomic(&path, &serde_json::to_vec(&file)?)?;
         self.revision = revision;
         Ok(())
@@ -319,6 +354,64 @@ impl Vault {
     pub fn backup_dir(&self) -> Option<PathBuf> {
         self.path.as_deref().map(backup_dir)
     }
+
+    /// The backups there are, the latest first.
+    pub fn backups(&self) -> Vec<Backup> {
+        let Some(dir) = self.backup_dir() else { return Vec::new() };
+        let size = |stamp| fs::metadata(backup_file(&dir, stamp)).map_or(0, |m| m.len());
+        stamps(&dir).into_iter().rev().map(|stamp| Backup { stamp, size: size(stamp) }).collect()
+    }
+
+    /// Keeps the current state, however recent the last backup is.
+    pub fn back_up_now(&self) -> Result<()> {
+        self.path.as_deref().map_or(Ok(()), |path| back_up(path, true))
+    }
+
+    /// What a backup holds. One from before a change of the master password needs the password of that time.
+    pub fn read_backup(&self, stamp: i64, password: Option<&str>) -> Result<Document> {
+        let dir = self.backup_dir().ok_or_else(|| Error::NotFound("The backup".into()))?;
+        let file = VaultFile::read(&backup_file(&dir, stamp))?.supported()?;
+        if file.id != self.id {
+            return Err(Error::BadVault("this is a backup of another vault".into()));
+        }
+        if let Some(doc) = file.decrypt(&self.key)? {
+            return Ok(doc);
+        }
+        let kek = file.kdf.derive(password.ok_or(Error::WrongPassword)?)?;
+        let plain =
+            crypto::open(&kek, &file.key, &VaultFile::key_aad(&file.id, &file.kdf))?.ok_or(Error::WrongPassword)?;
+        let key: [u8; 32] = plain.as_slice().try_into().map_err(|_| Error::BadVault("bad key length".into()))?;
+        file.decrypt(&Zeroizing::new(key))?.ok_or(Error::BadVault("contents were altered".into()))
+    }
+}
+
+fn backup_file(dir: &Path, stamp: i64) -> PathBuf {
+    dir.join(format!("{stamp}.postern"))
+}
+
+/// When the backups in a folder were made, the oldest first.
+fn stamps(dir: &Path) -> Vec<i64> {
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut stamps: Vec<i64> = files.filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok()).collect();
+    stamps.sort_unstable();
+    stamps
+}
+
+/// The backups that are not needed any more. A busy day must not push out the state of last week.
+fn excess(stamps: &[i64], now: i64) -> Vec<i64> {
+    let (mut days, mut months) = (HashSet::new(), HashSet::new());
+    let mut gone = Vec::new();
+    for (index, stamp) in stamps.iter().rev().enumerate() {
+        let age = (now - stamp) / 86_400;
+        // The latest of a day stands for it. Both sets are filled in any case, so that the recent ones count too.
+        let new_day = days.insert(stamp / 86_400);
+        let new_month = months.insert(stamp / (30 * 86_400));
+        let kept = index < BACKUPS_KEPT || (new_day && age <= DAILY_BACKUPS) || (new_month && age <= MONTHLY_BACKUPS);
+        if !kept {
+            gone.push(*stamp);
+        }
+    }
+    gone
 }
 
 fn backup_dir(vault: &Path) -> PathBuf {
@@ -326,22 +419,22 @@ fn backup_dir(vault: &Path) -> PathBuf {
     vault.with_file_name(format!("{stem}-backups"))
 }
 
-fn back_up(vault: &Path) -> Result<()> {
+fn back_up(vault: &Path, always: bool) -> Result<()> {
     if !vault.exists() {
         return Ok(());
     }
     let dir = backup_dir(vault);
     fs::create_dir_all(&dir)?;
-    let mut stamps: Vec<i64> =
-        fs::read_dir(&dir)?.flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok()).collect();
-    stamps.sort_unstable();
-    if stamps.last().is_some_and(|last| now() - last < BACKUP_INTERVAL) {
+    let mut stamps = stamps(&dir);
+    let last = stamps.last().copied().unwrap_or(0);
+    if !always && now() - last < BACKUP_INTERVAL {
         return Ok(());
     }
-    fs::copy(vault, dir.join(format!("{}.postern", now())))?;
-    let excess = (stamps.len() + 1).saturating_sub(BACKUPS_KEPT);
-    for stamp in stamps.iter().take(excess) {
-        let _ = fs::remove_file(dir.join(format!("{stamp}.postern")));
+    let stamp = now().max(last + 1);
+    fs::copy(vault, backup_file(&dir, stamp))?;
+    stamps.push(stamp);
+    for old in excess(&stamps, now()) {
+        let _ = fs::remove_file(backup_file(&dir, old));
     }
     Ok(())
 }
@@ -431,6 +524,66 @@ mod tests {
         let file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["kdf"]["memoryKib"], 128 * 1024, "a new password always gets the full cost");
         assert_eq!(Vault::unlock(&path, "another password").unwrap().doc.name, "from the other device");
+    }
+
+    #[test]
+    fn everything_that_is_new_asks_for_the_newest_app() {
+        use crate::model::{Drive, Login, Platform, PlatformKind, RdpOptions, Workspace};
+        let with = |node: Node| Document { nodes: vec![node], ..Document::default() };
+        let rdp = |change: fn(&mut RdpOptions)| {
+            let mut n = node("desktop");
+            change(&mut n.rdp);
+            with(n)
+        };
+        let on = |kind| with(Node { platform: Some(Platform { kind, ..Platform::default() }), ..node("p") });
+        let login = || Login { certificate: "ssh-ed25519-cert-v01@openssh.com AAAA".into(), ..Login::default() };
+        let signed = CredentialSource::Login { login: login() };
+        let new = [
+            Document { recorded: true, ..Document::default() },
+            Document { workspaces: vec![Workspace::default()], ..Document::default() },
+            Document {
+                credentials: vec![Credential { source: signed, ..Credential::default() }],
+                ..Document::default()
+            },
+            with(Node { auth: Auth::Inline { login: login() }, ..node("s") }),
+            with(Node { own_auth: Some(Auth::Inline { login: login() }), ..node("s") }),
+            with(Node { protocol: Protocol::Container, ..node("c") }),
+            with(Node { protocol: Protocol::Hyperv, ..node("h") }),
+            rdp(|r| r.drives.push(Drive::default())),
+            rdp(|r| r.printers = true),
+            rdp(|r| r.smart_card = true),
+            rdp(|r| r.microphone = true),
+            rdp(|r| r.all_monitors = true),
+            rdp(|r| r.clipboard_files = false),
+            on(PlatformKind::Docker),
+            on(PlatformKind::Kubernetes),
+            on(PlatformKind::Hyperv),
+            on(PlatformKind::Aws),
+            on(PlatformKind::Azure),
+            on(PlatformKind::Gcloud),
+        ];
+        for (i, doc) in new.iter().enumerate() {
+            assert_eq!(version_for(doc), 3, "number {i}");
+        }
+        assert_eq!(version_for(&with(node("plain"))), 1);
+        assert_eq!(version_for(&on(PlatformKind::Proxmox)), 2);
+
+        // It survives the way to the disk and back, and the number goes down again when the last of it is gone.
+        let (_dir, path, mut vault) = fresh();
+        let change = |vault: &mut Vault, workspaces: Vec<Workspace>| {
+            vault
+                .mutate(|d| {
+                    d.workspaces = workspaces;
+                    Ok(())
+                })
+                .unwrap();
+        };
+        change(&mut vault, vec![Workspace { name: "Morning".into(), ..Workspace::default() }]);
+        assert_eq!(VaultFile::read(&path).unwrap().version, 3);
+        assert_eq!(Vault::unlock(&path, PASSWORD).unwrap().doc.workspaces[0].name, "Morning");
+        change(&mut vault, Vec::new());
+        assert_eq!(VaultFile::read(&path).unwrap().version, 1);
+        assert!(Vault::unlock(&path, PASSWORD).is_ok());
     }
 
     #[test]

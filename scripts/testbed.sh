@@ -18,8 +18,10 @@ case "${1:-start}" in
     stop
     docker network create "$name" >/dev/null
     ports=()
-    for port in 2201 2202 2203 2301 5901 5902 3389 3390 1080 8888 8200 8006; do ports+=(-p "127.0.0.1:$port:$port"); done
-    docker run -d --rm -h testbed --network "$name" --network-alias testbed --name "$name" "${ports[@]}" "$name" >/dev/null
+    for port in 2201 2202 2203 2204 2301 5901 5902 3389 3390 1080 8888 8200 8006; do ports+=(-p "127.0.0.1:$port:$port"); done
+    # xrdp shows the folders of a client through FUSE, and that needs these rights.
+    fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined)
+    docker run -d --rm -h testbed --network "$name" --network-alias testbed --name "$name" "${fuse[@]}" "${ports[@]}" "$name" >/dev/null
     docker run -d --rm --network "$name" --name "$name-guacd" "guacamole/guacd:$guacamole" >/dev/null
     docker run -d --rm --network "$name" --name "$name-guacamole" -p 127.0.0.1:8088:8080 -e "GUACD_HOSTNAME=$name-guacd" \
       -v "$PWD/tests/testbed/guacamole:/etc/guacamole:ro" -e GUACAMOLE_HOME=/etc/guacamole "guacamole/guacamole:$guacamole" >/dev/null

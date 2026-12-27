@@ -19,7 +19,7 @@ const pick = async (page: Page, name: string, item: string) => {
 
 test("a Guacamole server is added by hand and its connections open", async ({ page }) => {
   const problems = await openApp(page);
-  await page.getByRole("button", { name: "Add Guacamole, Proxmox or vCenter" }).click();
+  await page.getByRole("button", { name: "Add a platform" }).click();
   await page.getByRole("menuitem", { name: "Guacamole…" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Enter the address");

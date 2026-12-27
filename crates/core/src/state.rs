@@ -13,10 +13,12 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::{
     args::Invocation,
+    beside::Beside,
     clipboard::Clipboard,
     error::{Error, Result},
     events::Emit,
@@ -25,13 +27,14 @@ use crate::{
     platform::PlatformClient,
     prompt::{Field, Prompt, Prompter},
     secret,
-    session::{Session, ssh::SshConn},
+    session::{Session, files::Plans, ssh::SshConn},
     share::Shares,
     vault::{Origin, Vault, write_atomic},
 };
 
 const KEYCHAIN_SERVICE: &str = "io.github.eliasthecactus.postern";
-const HISTORY_KEPT: usize = 500;
+/// So long a deleted entry can come back.
+const TRASH_DAYS: i64 = 30;
 
 /// Preferences that must be readable before the vault is open. Nothing here is secret.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,8 +48,14 @@ pub struct Settings {
     pub biometric_unlock: BTreeMap<String, String>,
     /// Zero turns automatic locking off.
     pub auto_lock_minutes: u32,
+    /// Lock when the computer sleeps or its own screen is locked.
+    pub lock_with_computer: bool,
     pub clipboard_clear_seconds: u32,
     pub log_dir: Option<PathBuf>,
+    /// Write recordings as plain text files instead of encrypted ones.
+    pub logs_readable: bool,
+    /// The program for editing files of a server. Empty for the usual one.
+    pub editor: String,
     /// Hashes of external commands the user has agreed to run.
     pub trusted_programs: Vec<String>,
     /// Whether the links of a Secret Server's website are for us.
@@ -71,8 +80,11 @@ impl Default for Settings {
             device_unlock: Vec::new(),
             biometric_unlock: BTreeMap::new(),
             auto_lock_minutes: 15,
+            lock_with_computer: true,
             clipboard_clear_seconds: 30,
             log_dir: None,
+            logs_readable: false,
+            editor: String::new(),
             trusted_programs: Vec::new(),
             website_launcher: WebsiteLauncher::default(),
             ui: json!({}),
@@ -93,6 +105,10 @@ pub struct Core {
     pub(crate) platforms: Mutex<HashMap<String, Arc<PlatformClient>>>,
     pub(crate) imports: Mutex<HashMap<String, crate::import::Imported>>,
     pub(crate) shares: Shares,
+    pub(crate) beside: Mutex<Beside>,
+    /// The transfers that are running, to stop them.
+    pub(crate) transfers: Mutex<HashMap<String, CancellationToken>>,
+    pub(crate) plans: Plans,
     owner: Mutex<Owner>,
     invocations: Mutex<Vec<Invocation>>,
     last_activity: AtomicI64,
@@ -150,6 +166,9 @@ impl Core {
             platforms: Mutex::default(),
             imports: Mutex::default(),
             shares: Shares::default(),
+            beside: Mutex::default(),
+            transfers: Mutex::default(),
+            plans: Plans::default(),
             owner: Mutex::default(),
             invocations: Mutex::default(),
             last_activity: AtomicI64::new(now()),
@@ -186,6 +205,10 @@ impl Core {
         std::fs::create_dir_all(&self.config_dir)?;
         write_atomic(&self.config_dir.join("settings.json"), &serde_json::to_vec_pretty(&*settings)?)?;
         Ok(settings.clone())
+    }
+
+    pub(crate) fn config_dir(&self) -> &Path {
+        &self.config_dir
     }
 
     pub fn vault_path(&self) -> PathBuf {
@@ -243,6 +266,7 @@ impl Core {
         let path = path.unwrap_or_else(|| self.vault_path());
         self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.keep(&path, name, password)?;
         self.remember(path)?;
+        self.catch_up();
         (self.emit)("vault-changed", json!({}));
         Ok(())
     }
@@ -260,7 +284,13 @@ impl Core {
             *guard = Some(vault);
         }
         self.touch();
-        path.map_or(Ok(()), |path| self.remember(path))
+        path.map_or(Ok(()), |path| self.remember(path))?;
+        self.catch_up();
+        self.empty_trash(false).or_else(|e| {
+            // A vault on a read-only disk can still be used.
+            tracing::warn!("the trash could not be cleared: {e}");
+            Ok(())
+        })
     }
 
     /// Ends every session when the vault that comes is not the one they belong to.
@@ -273,6 +303,7 @@ impl Core {
             session.cancel.cancel();
         }
         self.connections.lock().unwrap().clear();
+        self.close_beside(true);
         *owner = Owner { vault, count: owner.count + 1 };
     }
 
@@ -302,6 +333,8 @@ impl Core {
         if ended {
             self.own(None);
         }
+        self.close_beside(false);
+        self.plans.clear();
         for session in self.sessions.lock().unwrap().values() {
             session.forget_password();
         }
@@ -327,11 +360,23 @@ impl Core {
     }
 
     /// Locks after the configured idle time. Called every few seconds by the host application.
+    /// Without a password there would be no way back into a temporary vault.
+    fn lockable(&self) -> bool {
+        self.is_unlocked() && !self.is_temporary()
+    }
+
+    /// The computer goes to sleep, or its screen was locked.
+    pub fn left_alone(&self) {
+        if self.settings().lock_with_computer && self.lockable() {
+            self.lock();
+        }
+    }
+
     pub fn tick(&self) {
         let minutes = i64::from(self.settings().auto_lock_minutes);
-        // Without a password there would be no way back.
-        let lockable = self.is_unlocked() && !self.is_temporary();
-        if minutes > 0 && lockable && now() - self.last_activity.load(Ordering::Relaxed) >= minutes * 60 {
+        let sessions: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+        sessions.iter().for_each(|s| s.flush_recording());
+        if minutes > 0 && self.lockable() && now() - self.last_activity.load(Ordering::Relaxed) >= minutes * 60 {
             self.lock();
             return;
         }
@@ -459,10 +504,104 @@ impl Core {
 
     /// The document as the UI may see it: every secret reduced to "set" or "empty".
     pub fn snapshot(&self) -> Result<Value> {
-        let mut view = self.read(|doc| Ok(serde_json::to_value(doc)?))?;
+        let history = self.history()?;
+        let mut view = self.read(|doc| {
+            let mut view = serde_json::to_value(doc)?;
+            view["trash"] = doc.trash.iter().rev().map(Trashed::summary).collect();
+            view["workspaces"] = serde_json::to_value(&doc.workspaces)?;
+            Ok(view)
+        })?;
+        view["history"] = serde_json::to_value(history)?;
         crate::share::trim(&mut view);
         secret::redact(&mut view);
         Ok(view)
+    }
+
+    /// Ids of the history entries whose sessions are still open.
+    pub(crate) fn live_history(&self) -> HashSet<String> {
+        self.sessions.lock().unwrap().values().filter_map(|s| s.history_id()).collect()
+    }
+
+    // Trash and backups
+
+    /// Throws away what was deleted long ago, or everything.
+    pub(crate) fn empty_trash(&self, all: bool) -> Result<()> {
+        let old = |t: &Trashed| all || now() - t.at > TRASH_DAYS * 86_400;
+        if self.read(|doc| Ok(doc.trash.iter().any(old)))? {
+            self.mutate(|doc| {
+                doc.trash.retain(|t| !old(t));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Puts things back that were deleted together. What the folder around them was is gone sometimes. Then they
+    /// go to the top.
+    pub(crate) fn restore_trash(&self, id: &str) -> Result<Vec<String>> {
+        let back = self.mutate_from(Origin::Restored, |doc| {
+            let at = doc.trash.iter().position(|t| t.id == id);
+            let batch = doc.trash.remove(at.ok_or_else(|| Error::NotFound("This in the trash".into()))?);
+            Ok(bring_back(doc, batch))
+        })?;
+        self.shares.wake();
+        Ok(back)
+    }
+
+    /// Goes back to a backup: to all of it, or only to what is not in the vault any more. Shared vaults are left
+    /// out, because their server knows better.
+    pub(crate) fn restore_backup(&self, stamp: i64, password: Option<&str>, all: bool) -> Result<usize> {
+        let old = self.with_vault(|v| v.read_backup(stamp, password))?;
+        self.with_vault(Vault::back_up_now)?;
+        let count = self.mutate_from(Origin::Restored, |doc| {
+            let mut batch = Trashed {
+                nodes: old.nodes,
+                credentials: old.credentials,
+                providers: old.providers,
+                snippets: old.snippets,
+                workspaces: old.workspaces,
+                agreed: old.agreed,
+                ..Trashed::default()
+            };
+            batch.nodes.retain(|n| n.share.is_none());
+            batch.credentials.retain(|c| c.share.is_none());
+            batch.providers.retain(|p| p.share.is_none());
+            batch.snippets.retain(|s| s.share.is_none());
+            if all {
+                doc.name = old.name;
+                doc.nodes.retain(|n| n.share.is_some());
+                doc.credentials.retain(|c| c.share.is_some());
+                doc.providers.retain(|p| p.share.is_some());
+                doc.snippets.retain(|s| s.share.is_some());
+                doc.workspaces.clear();
+                doc.known_hosts = old.known_hosts;
+            }
+            Ok(bring_back(doc, batch).len())
+        })?;
+        self.shares.wake();
+        Ok(count)
+    }
+
+    /// How a backup differs from the vault, so that nobody has to guess what they get.
+    pub(crate) fn look_at_backup(&self, stamp: i64, password: Option<&str>) -> Result<Value> {
+        self.with_vault(|vault| {
+            let old = vault.read_backup(stamp, password)?;
+            let here: HashSet<&str> = vault.doc.nodes.iter().map(|n| n.id.as_str()).collect();
+            let own = |n: &&Node| n.share.is_none() && n.kind == NodeKind::Connection;
+            let missing: Vec<&str> = old
+                .nodes
+                .iter()
+                .filter(own)
+                .filter(|n| !here.contains(n.id.as_str()))
+                .map(|n| n.name.as_str())
+                .collect();
+            Ok(json!({
+                "connections": old.nodes.iter().filter(own).count(),
+                "credentials": old.credentials.iter().filter(|c| c.share.is_none()).count(),
+                "missing": missing.len(),
+                "names": missing.iter().take(8).collect::<Vec<_>>(),
+            }))
+        })
     }
 
     pub fn with_vault<T>(&self, f: impl FnOnce(&Vault) -> Result<T>) -> Result<T> {
@@ -699,43 +838,35 @@ impl Core {
             _ => Err(Error::Cancelled),
         }
     }
+}
 
-    // History
-
-    pub fn record_start(&self, node: &Node, username: &str) -> String {
-        let entry = HistoryEntry {
-            id: new_id(),
-            node_id: node.id.clone(),
-            name: node.name.clone(),
-            protocol: node.protocol,
-            target: if node.host.is_empty() {
-                String::new()
-            } else {
-                format!("{}:{}", node.host, node.port_or_default())
-            },
-            username: username.to_owned(),
-            started_at: now(),
-            ended_at: None,
-            outcome: "connected".into(),
-        };
-        let id = entry.id.clone();
-        let _ = self.mutate(|doc| {
-            doc.history.insert(0, entry);
-            doc.history.truncate(HISTORY_KEPT);
-            Ok(())
-        });
-        id
+/// Adds what is not there, and returns the ids of it.
+fn bring_back(doc: &mut Document, batch: Trashed) -> Vec<String> {
+    fn add<T>(list: &mut Vec<T>, items: Vec<T>, id: impl Fn(&T) -> &str) -> Vec<String> {
+        let known: HashSet<String> = list.iter().map(|x| id(x).to_owned()).collect();
+        let new: Vec<T> = items.into_iter().filter(|x| !known.contains(id(x))).collect();
+        let ids = new.iter().map(|x| id(x).to_owned()).collect();
+        list.extend(new);
+        ids
     }
-
-    pub fn record_end(&self, id: &str, outcome: &str) {
-        let _ = self.mutate(|doc| {
-            if let Some(entry) = doc.history.iter_mut().find(|h| h.id == id) {
-                entry.ended_at = Some(now());
-                entry.outcome = outcome.to_owned();
-            }
-            Ok(())
-        });
+    let mut back = add(&mut doc.nodes, batch.nodes, |n| &n.id);
+    back.extend(add(&mut doc.credentials, batch.credentials, |c| &c.id));
+    back.extend(add(&mut doc.providers, batch.providers, |p| &p.id));
+    back.extend(add(&mut doc.snippets, batch.snippets, |s| &s.id));
+    back.extend(add(&mut doc.workspaces, batch.workspaces, |w| &w.id));
+    let folders: HashSet<String> =
+        doc.nodes.iter().filter(|n| n.kind == NodeKind::Folder).map(|n| n.id.clone()).collect();
+    for node in doc.nodes.iter_mut().filter(|n| back.contains(&n.id)) {
+        if node.parent.as_ref().is_some_and(|p| !folders.contains(p)) {
+            node.parent = None;
+        }
+        // The connections that are cached for an entry go by this number.
+        node.updated_at = now().max(node.updated_at + 1);
     }
+    for (subject, digests) in batch.agreed {
+        doc.agreed.entry(subject).or_insert(digests);
+    }
+    back
 }
 
 /// The id of a vault, which is readable without opening it.
@@ -766,23 +897,34 @@ fn keychain_set(id: &str, key: &[u8; 32]) -> Result<()> {
 }
 
 /// GUI apps on macOS start with a bare `PATH`, so the usual install locations are searched too.
-pub fn find_program(name: &str) -> Option<PathBuf> {
-    let given = Path::new(name);
-    if given.is_absolute() {
-        return given.is_file().then(|| given.to_owned());
-    }
+fn program_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if cfg!(unix) {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/snap/bin"].map(PathBuf::from));
         dirs.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
     }
+    // Relative PATH entries would let the current directory supply the program.
+    dirs.retain(|d| d.is_absolute());
+    let mut seen = HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
+}
+
+/// `PATH` for programs that start others, such as `kubectl` with its helpers for signing in.
+pub fn program_path() -> std::ffi::OsString {
+    std::env::join_paths(program_dirs()).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let given = Path::new(name);
+    if given.is_absolute() {
+        return given.is_file().then(|| given.to_owned());
+    }
     let names = if cfg!(windows) {
         vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_owned()]
     } else {
         vec![name.to_owned()]
     };
-    // Relative PATH entries would let the current directory supply the program.
-    let candidates = dirs.iter().filter(|d| d.is_absolute()).flat_map(|d| names.iter().map(|n| d.join(n)));
-    candidates.into_iter().find(|p| p.is_file())
+    program_dirs().iter().flat_map(|d| names.iter().map(|n| d.join(n))).find(|p| p.is_file())
 }

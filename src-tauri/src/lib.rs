@@ -1,6 +1,7 @@
 //! The desktop shell. It passes calls to the engine and owns windows, menus and updates.
 
 mod links;
+mod rest;
 
 use std::{
     sync::{Arc, Mutex},
@@ -75,7 +76,7 @@ async fn open_web(app: AppHandle, core: State<'_, Engine>, id: String) -> Result
             .build()
             .map_err(|e| failed(e.to_string()))?;
     }
-    core.record_start(&node, "");
+    core.record_opened(&node, "");
     Ok(())
 }
 
@@ -237,6 +238,8 @@ pub fn run() {
                 Clipboard::system(),
             );
             app.manage(core.clone());
+            let resting = core.clone();
+            rest::watch(move || resting.left_alone());
             for invocation in asked.into_iter().chain(EARLY.lock().unwrap().drain(..)) {
                 core.invoke(invocation);
             }

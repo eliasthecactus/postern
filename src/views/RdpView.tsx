@@ -1,17 +1,56 @@
+import { ClipboardCopy, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { call } from "../lib/bridge";
+import { bytes } from "../lib/format";
 import { scancode, shortcut } from "../lib/keys";
-import { handles, ui, type View } from "../lib/store";
+import { pickFolder } from "../lib/platform";
+import { attempt, handles, patchView, ui, type View } from "../lib/store";
+import { Button, IconButton } from "../ui/kit";
 import { useSession } from "./useSession";
 
 const FRAME = 1;
 const POINTER = 2;
 const HEADER = 12;
+const SCAN_CONTROL = scancode("ControlLeft");
 
 /** Keys that reach the app instead of the remote desktop. Everything else on the modifier goes through. */
 export const APP_KEYS = new Set(["enter", "k", "w", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
 type InputEvent = Record<string, unknown> & { k: string };
+
+/** Files that were copied on the desktop. They are fetched only when someone wants them. */
+function CopiedFiles({ view }: { view: View }) {
+  const { copied, session } = view;
+  if (!copied || !session) return null;
+  const { names } = copied;
+  const done = () => patchView(view.id, { copied: null });
+  const fetch = async (folder: string | null) => {
+    if (await attempt(() => call("clipboard.fetch", { id: session, folder }))) done();
+  };
+  return (
+    <div className="find offer" role="status">
+      <ClipboardCopy size={14} />
+      <span className="ellipsis">
+        {names.length === 1 ? names[0] : `${names.length} items`} copied there
+        {copied.bytes > 0 && <span className="faint"> · {bytes(copied.bytes)}</span>}
+      </span>
+      <Button tone="primary" title="Then you can paste it in any program here" onClick={() => void fetch(null)}>
+        Copy to this computer
+      </Button>
+      <Button
+        onClick={async () => {
+          const folder = await pickFolder("Save the copied files in");
+          if (folder) await fetch(folder);
+        }}
+      >
+        Save to…
+      </Button>
+      <IconButton label="Not now" small onClick={done}>
+        <X size={14} />
+      </IconButton>
+    </div>
+  );
+}
 
 export function RdpView({ view }: { view: View }) {
   const box = useRef<HTMLDivElement>(null);
@@ -110,8 +149,21 @@ export function RdpView({ view }: { view: View }) {
       }, 350);
     });
     observer.observe(box.current!);
+    const chord = (code: string) => {
+      for (const d of [true, false]) {
+        const both = [SCAN_CONTROL, scancode(code)];
+        for (const c of d ? both : both.toReversed()) push({ k: "key", c, d });
+      }
+      canvas.current?.focus();
+    };
     handles.set(view.id, {
       focus: () => canvas.current?.focus(),
+      copy: () => chord("KeyC"),
+      paste: () => {
+        // What is on the clipboard has to be known there before the desktop looks for it.
+        push({ k: "clipboard" });
+        chord("KeyV");
+      },
       type: (text) => {
         for (const c of text) push(c === "\n" ? { k: "key", c: 0x1c, d: true } : { k: "char", c });
         if (text.includes("\n")) push({ k: "release" });
@@ -187,6 +239,7 @@ export function RdpView({ view }: { view: View }) {
           if (e.deltaX) push({ k: "wheel", v: false, n: clamp(e.deltaX) });
         }}
       />
+      <CopiedFiles view={view} />
     </div>
   );
 }

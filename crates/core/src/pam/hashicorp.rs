@@ -7,8 +7,12 @@ use crate::{
     error::{Error, Result},
     model::Login,
     prompt::Prompter,
+    session::cert,
     state::Resolved,
 };
+
+/// In front of what is no secret to read but a role that signs keys.
+const SIGN: &str = "ssh-sign:";
 
 impl PamClient {
     fn vault_request(&self, method: reqwest::Method, url: String, token: &str) -> reqwest::RequestBuilder {
@@ -96,7 +100,32 @@ impl PamClient {
             .collect())
     }
 
+    /// Lets Vault sign a new SSH key. The certificate is good for one user and, as Vault decides, not for long.
+    /// `ssh-sign:ssh/admins/anna` is the engine, the role and the user.
+    async fn vault_sign(&self, path: &str, prompter: &Prompter) -> Result<Resolved> {
+        let parts: Vec<&str> = path.trim_matches('/').rsplitn(3, '/').collect();
+        let [user, role, mount] = parts.as_slice() else {
+            return Err(Error::invalid("Enter the SSH engine, the role and the user, for example ssh/admins/anna."));
+        };
+        let token = self.vault_token(prompter).await?;
+        let base = self.secure_base(&self.provider.url)?;
+        let (_, private, public) = cert::short_lived_key()?;
+        let url = format!("{base}/v1/{}/sign/{}", segments(mount)?, segment(role)?);
+        let request = json!({ "public_key": public, "valid_principals": user, "cert_type": "user" });
+        let (status, body) = send(self.vault_request(reqwest::Method::POST, url, &token).json(&request)).await?;
+        self.forget_if_expired(status).await;
+        let body = expect_ok(status, body, "Signing the SSH key")?;
+        let certificate = text(&body["data"]["signed_key"]);
+        cert::parse(&certificate)?;
+        let login =
+            Login { username: (*user).to_owned(), private_key: private.into(), certificate, ..Login::default() };
+        Ok(Resolved { login, lease: None })
+    }
+
     pub(super) async fn vault_fetch(&self, path: &str, prompter: &Prompter) -> Result<Resolved> {
+        if let Some(path) = path.strip_prefix(SIGN) {
+            return self.vault_sign(path, prompter).await;
+        }
         let token = self.vault_token(prompter).await?;
         let base = self.secure_base(&self.provider.url)?;
         let path = segments(path.trim_matches('/'))?;

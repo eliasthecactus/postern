@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>For remote desktops that you let use the microphone.</string>
   <!-- macOS wants to know this beforehand. Postern refuses the links until someone turns that on. -->
   <key>CFBundleURLTypes</key>
   <array>

@@ -1,4 +1,14 @@
-import { Copy, Home, PanelLeftOpen, PanelRight, Plus, RefreshCw, SquareSplitHorizontal, X } from "lucide-react";
+import {
+  Copy,
+  Home,
+  PanelLeftOpen,
+  PanelRight,
+  PanelsTopLeft,
+  Plus,
+  RefreshCw,
+  SquareSplitHorizontal,
+  X,
+} from "lucide-react";
 import { useEffect, useRef } from "react";
 import { keyHint } from "../lib/keys";
 import { rects, viewsIn } from "../lib/layout";
@@ -11,6 +21,7 @@ import {
   open,
   patchSettings,
   reconnect,
+  saveWorkspace,
   setStore,
   type Tab,
   undock,
@@ -73,6 +84,13 @@ export function Tabs({ bare }: { bare: boolean }) {
       others.length > 0 && {
         label: "Close the others",
         run: () => void close(others.flatMap((t) => viewsIn(t.layout))),
+      },
+      null,
+      {
+        label: "Save all tabs as a workspace…",
+        icon: <PanelsTopLeft size={14} />,
+        disabled: !!getStore().status?.temporary,
+        run: () => void saveWorkspace(),
       },
     ]);
   };

@@ -58,6 +58,13 @@ fn node_text(node: &Node) -> Result<String> {
     if let Some(platform) = &node.platform {
         map.insert("platform".into(), slim(platform, &["ownAuth"])?.into());
     }
+    // Folders of this computer are nobody else's business.
+    if let Some(Value::Object(rdp)) = map.get_mut("rdp") {
+        rdp.remove("drives");
+        if rdp.is_empty() {
+            map.remove("rdp");
+        }
+    }
     Ok(text("nodes", map))
 }
 
@@ -187,7 +194,9 @@ fn write(doc: &mut Document, share: &str, id: &str, text: &str) -> Result<()> {
             if let Some(platform) = &mut new.platform {
                 platform.own_auth = None;
             }
+            new.rdp.drives.clear();
             if let Some(old) = old {
+                new.rdp.drives.clone_from(&old.rdp.drives);
                 // If the entry leads somewhere else now, there is a question before our login goes there.
                 (new.favorite, new.own_auth) = (old.favorite, old.own_auth);
                 if let (Some(old), Some(new)) = (old.platform, &mut new.platform) {
@@ -484,7 +493,7 @@ fn keep_copy(doc: &mut Document, share: &str, id: &str) -> Option<String> {
 }
 
 /// Follows entries to their new ids.
-fn relink(node: &mut Node, new: &HashMap<String, String>) {
+pub fn relink(node: &mut Node, new: &HashMap<String, String>) {
     let follow = |id: &mut String| {
         if let Some(new) = new.get(id) {
             id.clone_from(new);
@@ -496,6 +505,7 @@ fn relink(node: &mut Node, new: &HashMap<String, String>) {
     if let Via::Ssh { connection_id } = &mut node.via {
         follow(connection_id);
     }
+    node.platform.iter_mut().flat_map(|p| &mut p.run_on).for_each(follow);
     let (own, platform) = (node.own_auth.as_mut(), node.platform.as_mut());
     let platform = platform.map(|p| [Some(&mut p.auth), p.own_auth.as_mut()]).into_iter().flatten().flatten();
     for auth in [&mut node.auth].into_iter().chain(own).chain(platform) {
@@ -890,7 +900,7 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
     for node in doc.nodes.iter_mut().filter(|n| n.share.as_ref().is_some_and(|s| editable.contains(s))) {
         let share = node.share.clone();
         let links = |n: &Node| {
-            let platform = n.platform.as_ref().map(|p| &p.auth);
+            let platform = n.platform.as_ref().map(|p| (&p.auth, &p.run_on));
             json!([n.share, n.auth, n.via, n.rdp.gateway.credential_id, platform])
         };
         let new = !old.get(node.id.as_str()).is_some_and(|old| links(old) == links(node));
@@ -918,6 +928,14 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
         {
             return Err(Error::Invalid(format!(
                 "{} goes through {jump}, which is not in this shared vault. Move {jump} there first, or choose another route.",
+                node.name
+            )));
+        }
+        if let Some(server) = node.platform.as_ref().and_then(|p| p.run_on.as_ref()).filter(|id| concerns(id))
+            && let Some((_, server)) = nodes.get(server).filter(|(s, _)| *s != share)
+        {
+            return Err(Error::Invalid(format!(
+                "The program of {} runs on {server}, which is not in this shared vault. Move {server} there first, or choose another one.",
                 node.name
             )));
         }
@@ -950,6 +968,8 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
 pub fn trim(view: &mut Value) {
     if let Value::Object(view) = view {
         view.remove("agreed");
+        view.remove("filesKey");
+        view.remove("recorded");
     }
     for share in view["shares"].as_array_mut().into_iter().flatten() {
         if let Value::Object(share) = share {

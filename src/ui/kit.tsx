@@ -1,6 +1,7 @@
 import {
   AppWindow,
   Cable,
+  Container,
   Eye,
   EyeOff,
   Folder,
@@ -333,6 +334,8 @@ const ICONS: Record<Protocol, typeof Terminal> = {
   app: AppWindow,
   guacamole: MonitorSmartphone,
   proxmox: MonitorCog,
+  container: Container,
+  hyperv: MonitorCog,
 };
 export function ProtocolIcon({ protocol, size = 14 }: { protocol: Protocol; size?: number }) {
   const Icon = ICONS[protocol];

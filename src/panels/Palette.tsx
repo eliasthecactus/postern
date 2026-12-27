@@ -1,13 +1,17 @@
 import {
   ArrowRight,
   ClipboardList,
+  FileClock,
   FolderPlus,
   Home,
   KeyRound,
   Lock,
+  PanelsTopLeft,
   Plus,
   Settings,
   ShieldCheck,
+  SquareChevronRight,
+  Trash2,
   Upload,
   Wifi,
 } from "lucide-react";
@@ -18,11 +22,22 @@ import { PROTOCOLS, targetOf } from "../lib/model";
 import { parseQuick } from "../lib/quick";
 import { probe } from "../lib/reach";
 import { choose, isTrusted, launch, search, searchable, secretServers, useSecrets } from "../lib/secrets";
-import { activate, attempt, createNode, currentFolder, lock, open, setStore, useStore } from "../lib/store";
+import {
+  activate,
+  attempt,
+  createNode,
+  currentFolder,
+  lock,
+  open,
+  saveWorkspace,
+  setStore,
+  useStore,
+} from "../lib/store";
 import { matches, pathOf } from "../lib/tree";
 import type { Doc, Offer, SecretSummary } from "../lib/types";
 import { Arch, Modal } from "../ui/kit";
 import { useArmed } from "./Dialogs";
+import { openWorkspace } from "./Home";
 import { glowOf } from "./Workspace";
 
 type Hit = { key: string; icon: ReactNode; label: string; tail: string; run: () => void };
@@ -165,6 +180,15 @@ function Finder({ side, start, offer }: { side: Side | null; start: string; offe
         });
       });
     if (!side) {
+      for (const w of doc?.workspaces ?? [])
+        if (q && w.name.toLowerCase().includes(q.toLowerCase()))
+          found.push({
+            key: w.id,
+            icon: <PanelsTopLeft size={15} />,
+            label: w.name,
+            tail: "Workspace",
+            run: () => openWorkspace(w),
+          });
       const actions: [string, ReactNode, () => void][] = [
         ["New connection", <Plus key="i" size={15} />, () => createNode("connection", currentFolder())],
         ["New folder", <FolderPlus key="i" size={15} />, () => createNode("folder", currentFolder())],
@@ -173,6 +197,14 @@ function Finder({ side, start, offer }: { side: Side | null; start: string; offe
         ["Credentials", <KeyRound key="i" size={15} />, () => setStore({ section: "credentials" })],
         ["PAM and password managers", <ShieldCheck key="i" size={15} />, () => setStore({ section: "providers" })],
         ["Snippets", <ClipboardList key="i" size={15} />, () => setStore({ section: "snippets" })],
+        [
+          "Run on many servers",
+          <SquareChevronRight key="i" size={15} />,
+          () => setStore({ runner: { ids: [], body: "" } }),
+        ],
+        ["Save the open tabs as a workspace", <PanelsTopLeft key="i" size={15} />, () => void saveWorkspace()],
+        ["Recordings", <FileClock key="i" size={15} />, () => setStore({ section: "recordings" })],
+        ["Trash", <Trash2 key="i" size={15} />, () => setStore({ section: "trash" })],
         ["Import and export", <Upload key="i" size={15} />, () => setStore({ section: "transfer" })],
         ["Settings", <Settings key="i" size={15} />, () => setStore({ section: "appearance" })],
         [temporary ? "Leave" : "Lock", <Lock key="i" size={15} />, () => void lock()],

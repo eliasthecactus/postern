@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
-use super::{Access, Asker, Machine, PlatformClient, Reply, encode, form};
+use super::{Access, Asker, Machine, PlatformClient, Reply, encode, form, usable_address};
 use crate::{
     error::{Error, Result},
     model::*,
@@ -57,22 +57,6 @@ fn api_path(machine: &Machine) -> Result<String> {
         }
         _ => Err(Error::invalid("This entry is damaged. Refresh its folder.")),
     }
-}
-
-/// The first address other computers can probably use: not loopback, not link-local, IPv4 before IPv6.
-fn usable_address(found: impl Iterator<Item = String>) -> String {
-    let mut best = String::new();
-    for text in found {
-        let Ok(ip) = text.split('/').next().unwrap_or_default().parse::<std::net::IpAddr>() else { continue };
-        match ip {
-            std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => return v4.to_string(),
-            std::net::IpAddr::V6(v6) if best.is_empty() && !v6.is_loopback() && !v6.is_unicast_link_local() => {
-                best = v6.to_string();
-            }
-            _ => {}
-        }
-    }
-    best
 }
 
 impl PlatformClient {

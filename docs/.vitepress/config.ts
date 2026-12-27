@@ -47,7 +47,7 @@ export default defineConfig({
           { text: "Remote desktop (RDP)", link: "/connect/rdp" },
           { text: "VNC", link: "/connect/vnc" },
           { text: "Serial, Telnet and others", link: "/connect/others" },
-          { text: "Guacamole, Proxmox, vCenter", link: "/connect/platforms" },
+          { text: "Platforms", link: "/connect/platforms" },
           { text: "Jump hosts, proxies, tunnels", link: "/connect/routes" },
         ],
       },

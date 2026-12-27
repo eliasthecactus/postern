@@ -1,6 +1,10 @@
 //! The one entry point the UI calls: a method name and JSON parameters.
 
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use futures_util::{StreamExt, stream};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, ssh_key::LineEnding};
@@ -14,7 +18,11 @@ use crate::{
     net,
     pam::Wish,
     secret::{self, Secret},
-    session::{Input, forward, serial, sftp},
+    session::{
+        Input, cert,
+        files::{self, Conflict, Job, Side},
+        forward, run, serial,
+    },
     state::{Core, Resolved},
     totp::Totp,
 };
@@ -48,6 +56,18 @@ impl Core {
                 let input = Input::Resize { cols: p.get("cols")?, rows: p.get("rows")? };
                 self.session(&p.text("id")?)?.send(input).await?;
                 done
+            }
+            "session.record" => {
+                self.require_unlocked()?;
+                self.session(&p.text("id")?)?.record(self, p.get("on")?)?;
+                done
+            }
+            // Reading a pile of files takes a moment.
+            method if method.starts_with("recording.") => {
+                self.require_unlocked()?;
+                let (core, method, params) = (self.clone(), method.to_owned(), p.0.clone());
+                let work = move || core.recording_call(&method, &params);
+                tokio::task::spawn_blocking(work).await.map_err(|e| Error::Internal(e.to_string()))?
             }
             "session.ack" => {
                 if let Ok(session) = self.session(&p.text("id")?) {
@@ -119,9 +139,19 @@ impl Core {
                 done
             }
             "key.install" => self.install_key(&p.text("sessionId")?, &p.text("credentialId")?).await,
+            "snippet.run" => {
+                self.require_unlocked()?;
+                let answers = p.get::<Option<HashMap<String, String>>>("answers")?.unwrap_or_default();
+                let seconds = p.get::<Option<u64>>("seconds")?.unwrap_or(60);
+                Ok(self.run_on_many(p.get("ids")?, p.text("body")?, answers, seconds)?.into())
+            }
+            "snippet.stop" => {
+                self.stop_transfer(&p.text("id")?);
+                done
+            }
             method if method.starts_with("share.") => self.share_call(method, &p.0).await,
             method if method.starts_with("platform.") => self.platform_call(method, &p.text("id")?, &p.0).await,
-            method if method.starts_with("sftp.") => self.sftp_call(method, &p).await,
+            method if method.starts_with("files.") => self.files_call(method, &p).await,
             _ => {
                 // Key derivation, disk writes and the keychain block, so they leave the async threads.
                 let (core, method) = (self.clone(), method.to_owned());
@@ -149,7 +179,15 @@ impl Core {
             "settings.set" => {
                 let patch: serde_json::Map<String, Value> = p.get("patch")?;
                 // The rest of the settings is managed by the engine and not open to the UI.
-                let open = ["autoLockMinutes", "clipboardClearSeconds", "logDir", "ui"];
+                let open = [
+                    "autoLockMinutes",
+                    "lockWithComputer",
+                    "clipboardClearSeconds",
+                    "logDir",
+                    "logsReadable",
+                    "editor",
+                    "ui",
+                ];
                 let mut current = serde_json::to_value(self.settings())?;
                 for (key, value) in patch.into_iter().filter(|(k, _)| open.contains(&k.as_str())) {
                     current[key] = value;
@@ -209,26 +247,69 @@ impl Core {
             "vault.info" => self.with_vault(|v| Ok(json!({ "path": v.path(), "backups": v.backup_dir() }))),
 
             "item.save" => self.save_item(&p.text("collection")?, p.get("item")?),
-            "item.delete" => {
-                self.delete_items(&p.text("collection")?, &p.get::<Vec<String>>("ids")?)?;
-                done
-            }
+            "item.delete" => Ok(json!(self.delete_items(&p.text("collection")?, &p.get::<Vec<String>>("ids")?)?)),
             "node.move" => {
                 self.move_nodes(&p.get::<Vec<String>>("ids")?, p.get("parent")?, p.get("order")?)?;
                 done
             }
             "node.duplicate" => self.duplicate(&p.text("id")?),
-            "history.clear" => {
+            "node.paste" => Ok(json!(self.paste_nodes(&p.get::<Vec<String>>("ids")?, p.get("parent")?)?)),
+            "item.saveAll" => {
+                self.save_nodes(p.get("items")?)?;
+                done
+            }
+            "trash.restore" => Ok(json!(self.restore_trash(&p.text("id")?)?)),
+            "trash.empty" => {
+                self.empty_trash(true)?;
+                done
+            }
+            "trash.delete" => {
+                let id = p.text("id")?;
                 self.mutate(|doc| {
-                    doc.history.clear();
+                    doc.trash.retain(|t| t.id != id);
                     Ok(())
                 })?;
                 done
+            }
+            "snippet.fill" => {
+                let session = self.session(&p.text("session")?)?;
+                let answers = p.get::<Option<HashMap<String, String>>>("answers")?.unwrap_or_default();
+                let user = (&*p.text("username")?, &*self.domain_of(&session.node));
+                Ok(run::fill(&p.text("body")?, &session.node, user, &answers)?.into())
+            }
+            "history.clear" => {
+                self.clear_history()?;
+                done
+            }
+            "tabs.save" => {
+                self.save_tabs(p.0["tabs"].clone())?;
+                done
+            }
+            "tabs.load" => self.saved_tabs(),
+            "backup.list" => Ok(serde_json::to_value(self.with_vault(|v| Ok(v.backups()))?)?),
+            "backup.look" => {
+                let password = p.get::<Option<String>>("password")?.map(Secret::new);
+                self.look_at_backup(p.get("stamp")?, password.as_ref().map(Secret::expose))
+            }
+            "backup.restore" => {
+                let password = p.get::<Option<String>>("password")?.map(Secret::new);
+                let password = password.as_ref().map(Secret::expose);
+                Ok(self.restore_backup(p.get("stamp")?, password, p.0["all"] == true)?.into())
             }
 
             // `share` asks for text to hand to a server unprompted, so a password copied from the vault is held back.
             "clipboard.read" if p.0["share"] == true => Ok(self.clipboard.read_to_share().into()),
             "clipboard.read" => Ok(self.clipboard.read().into()),
+            // Files that were copied on this computer, to paste them on a server.
+            "clipboard.files" => {
+                self.require_unlocked()?;
+                Ok(json!(self.clipboard.read_files()))
+            }
+            // Files that were copied on a remote desktop.
+            "clipboard.fetch" => {
+                self.require_unlocked()?;
+                Ok(self.fetch_copied(&self.session(&p.text("id")?)?, p.get("folder")?)?.into())
+            }
             "clipboard.write" => {
                 self.clipboard.write(&p.text("text")?)?;
                 done
@@ -240,7 +321,15 @@ impl Core {
                 Ok(json!({ "code": totp.now(), "secondsLeft": totp.seconds_left() }))
             }
             "key.generate" => self.generate_key(&p.text("name")?, &p.text("username")?, &p.text("algorithm")?),
-            "key.read" => Ok(import::read_key(&p.get::<PathBuf>("path")?)?.into()),
+            "key.read" => {
+                let path = p.get::<PathBuf>("path")?;
+                Ok(json!({ "key": import::read_key(&path)?, "certificate": import::read_certificate(&path) }))
+            }
+            "key.certificate" => cert::describe(&p.text("text")?),
+            "host.trust" => {
+                self.trust_authority(&p.text("hosts")?, &p.text("key")?)?;
+                done
+            }
             "key.public" => Ok(self.public_key(&p.text("credentialId")?)?.into()),
             "serial.ports" => serial::ports(),
 
@@ -298,7 +387,7 @@ impl Core {
                 fn stamp(&mut self) -> &mut i64;
             }
             macro_rules! stamped { ($($t:ty)*) => { $(impl Stamped for $t { fn stamp(&mut self) -> &mut i64 { &mut self.updated_at } })* } }
-            stamped!(Node Credential Provider Snippet);
+            stamped!(Node Credential Provider Snippet Workspace);
             fn bump(item: &mut impl Stamped, before: i64) {
                 let stamp = item.stamp();
                 *stamp = (*stamp).max(before + 1);
@@ -311,6 +400,7 @@ impl Core {
                 "credentials" => put!(doc.credentials),
                 "providers" => put!(doc.providers),
                 "snippets" => put!(doc.snippets),
+                "workspaces" => put!(doc.workspaces),
                 _ => return Err(Error::invalid("Unknown collection.")),
             }
             Ok(())
@@ -318,8 +408,32 @@ impl Core {
         Ok(id.into())
     }
 
-    fn delete_items(&self, collection: &str, ids: &[String]) -> Result<()> {
+    /// Saves many entries as one change. Either all of them are changed or none.
+    fn save_nodes(&self, items: Vec<Value>) -> Result<()> {
         self.mutate(|doc| {
+            for mut item in items {
+                let id = item["id"].as_str().unwrap_or_default().to_owned();
+                let at = doc.nodes.iter().position(|n| n.id == id);
+                let at = at.ok_or_else(|| Error::NotFound("One of the connections".into()))?;
+                check_parent(doc, &id, item["parent"].as_str())?;
+                secret::restore(&mut item, Some(&serde_json::to_value(&doc.nodes[at])?));
+                let mut next: Node = serde_json::from_value(item)?;
+                next.updated_at = now().max(doc.nodes[at].updated_at + 1);
+                doc.nodes[at] = next;
+            }
+            Ok(())
+        })
+    }
+
+    /// Moves things to the trash and returns what they are called there. Pinned hosts are gone at once.
+    fn delete_items(&self, collection: &str, ids: &[String]) -> Result<Option<String>> {
+        self.mutate(|doc| {
+            fn take<T: Clone>(list: &mut Vec<T>, gone: impl Fn(&T) -> bool) -> Vec<T> {
+                let (out, kept) = std::mem::take(list).into_iter().partition(|x| gone(x));
+                *list = kept;
+                out
+            }
+            let mut trashed = Trashed { id: new_id(), at: now(), ..Trashed::default() };
             let mut gone: HashSet<String> = ids.iter().cloned().collect();
             match collection {
                 "nodes" => {
@@ -335,15 +449,28 @@ impl Core {
                             break;
                         }
                     }
-                    doc.nodes.retain(|x| !gone.contains(&x.id));
+                    trashed.nodes = take(&mut doc.nodes, |x| gone.contains(&x.id));
+                    let about = |subject: &str| gone.contains(subject.split('/').next().unwrap_or_default());
+                    trashed.agreed =
+                        doc.agreed.iter().filter(|(s, _)| about(s)).map(|(s, d)| (s.clone(), d.clone())).collect();
                 }
-                "credentials" => doc.credentials.retain(|x| !gone.contains(&x.id)),
-                "providers" => doc.providers.retain(|x| !gone.contains(&x.id)),
-                "snippets" => doc.snippets.retain(|x| !gone.contains(&x.id)),
-                "knownHosts" => doc.known_hosts.retain(|x| !gone.contains(&x.id)),
+                "credentials" => trashed.credentials = take(&mut doc.credentials, |x| gone.contains(&x.id)),
+                "providers" => trashed.providers = take(&mut doc.providers, |x| gone.contains(&x.id)),
+                "snippets" => trashed.snippets = take(&mut doc.snippets, |x| gone.contains(&x.id)),
+                "workspaces" => trashed.workspaces = take(&mut doc.workspaces, |x| gone.contains(&x.id)),
+                "knownHosts" => {
+                    doc.known_hosts.retain(|x| !gone.contains(&x.id));
+                    return Ok(None);
+                }
                 _ => return Err(Error::invalid("Unknown collection.")),
             }
-            Ok(())
+            // What was empty needs no place in the trash.
+            if trashed.summary()["count"] == 0 {
+                return Ok(None);
+            }
+            let id = trashed.id.clone();
+            doc.trash.push(trashed);
+            Ok(Some(id))
         })
     }
 
@@ -363,7 +490,7 @@ impl Core {
     fn duplicate(&self, id: &str) -> Result<Value> {
         let copy = Node { id: new_id(), updated_at: now(), ..self.node(id)? };
         // A console exists only on its platform. Anything else can be a connection of its own.
-        let remote = copy.remote.clone().filter(|_| matches!(copy.protocol, Protocol::Guacamole | Protocol::Proxmox));
+        let remote = copy.remote.clone().filter(|_| crate::agree::is_console(copy.protocol));
         if remote.is_some() {
             return Err(Error::invalid("This entry comes from a platform and exists once."));
         }
@@ -375,6 +502,56 @@ impl Core {
             Ok(())
         })?;
         Ok(new.into())
+    }
+
+    /// Puts copies of entries into a folder, with everything that is inside of them, and returns their ids.
+    fn paste_nodes(&self, ids: &[String], parent: Option<String>) -> Result<Vec<String>> {
+        self.mutate(|doc| {
+            let folders = |id: &str| doc.nodes.iter().any(|n| n.id == id && n.kind == NodeKind::Folder);
+            if parent.as_deref().is_some_and(|id| !folders(id)) {
+                return Err(Error::NotFound("The target folder".into()));
+            }
+            let mut picked: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            loop {
+                let inside = |n: &&Node| n.parent.as_deref().is_some_and(|p| picked.contains(p));
+                let more: Vec<&str> = doc.nodes.iter().filter(inside).map(|n| n.id.as_str()).collect();
+                let before = picked.len();
+                picked.extend(more);
+                if picked.len() == before {
+                    break;
+                }
+            }
+            // A console exists only on its platform, and the machines of a platform come with its next refresh.
+            let own = |n: &&Node| {
+                let again = n.remote.as_ref().is_some_and(|r| picked.contains(r.platform_id.as_str()));
+                picked.contains(n.id.as_str()) && !again && !crate::agree::is_console(n.protocol)
+            };
+            let from: Vec<Node> = doc.nodes.iter().filter(own).cloned().collect();
+            if from.is_empty() {
+                return Err(Error::invalid("There is nothing to paste. Consoles exist only on their platform."));
+            }
+            let new: HashMap<String, String> = from.iter().map(|n| (n.id.clone(), new_id())).collect();
+            let taken: HashSet<&str> =
+                doc.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.as_str()).collect();
+            let last = doc.nodes.iter().filter(|n| n.parent == parent).map(|n| n.order).fold(0.0, f64::max);
+            let (mut top, mut copies) = (Vec::new(), Vec::new());
+            for old in &from {
+                let mut copy = Node { id: new[&old.id].clone(), updated_at: now(), ..old.clone() };
+                (copy.favorite, copy.remote) = (false, None);
+                crate::share::relink(&mut copy, &new);
+                if !old.parent.as_ref().is_some_and(|p| new.contains_key(p)) {
+                    top.push(copy.id.clone());
+                    copy.parent.clone_from(&parent);
+                    copy.order = last + top.len() as f64;
+                    if taken.contains(copy.name.as_str()) {
+                        copy.name.push_str(" copy");
+                    }
+                }
+                copies.push(copy);
+            }
+            doc.nodes.extend(copies);
+            Ok(top)
+        })
     }
 
     // Secrets
@@ -507,22 +684,58 @@ impl Core {
         Ok(stream::iter(probes).buffer_unordered(32).collect::<Vec<_>>().await.into())
     }
 
-    async fn sftp_call(self: &Arc<Self>, method: &str, p: &Params) -> Result<Value> {
+    /// A session, or this computer if there is no id.
+    fn side(&self, id: Option<String>) -> Result<Side> {
+        Ok(match id {
+            None => Side::Here,
+            Some(id) => Side::There(self.session(&id)?),
+        })
+    }
+
+    async fn files_call(self: &Arc<Self>, method: &str, p: &Params) -> Result<Value> {
         self.require_unlocked()?;
-        let session = self.session(&p.text("id")?)?;
         let done = Ok(Value::Null);
         match method {
-            "sftp.list" => sftp::list(&session, &p.text("path")?).await,
-            "sftp.mkdir" => sftp::make_dir(&session, &p.text("path")?).await.and(done),
-            "sftp.rename" => sftp::rename(&session, &p.text("from")?, &p.text("to")?).await.and(done),
-            "sftp.chmod" => sftp::set_mode(&session, &p.text("path")?, p.get("mode")?).await.and(done),
-            "sftp.remove" => sftp::remove(&session, &p.get::<Vec<String>>("paths")?).await.and(done),
-            "sftp.read" => sftp::read_text(&session, &p.text("path")?).await,
-            "sftp.write" => sftp::write_text(&session, &p.text("path")?, &p.text("text")?, p.get("modified")?).await,
-            "sftp.upload" | "sftp.download" => {
-                let upload = method == "sftp.upload";
-                Ok(sftp::transfer(self, session, upload, p.get("sources")?, p.text("target")?).into())
+            "files.copy" => {
+                let job = Job {
+                    from: self.side(p.get("from")?)?,
+                    sources: p.get("sources")?,
+                    to: self.side(p.get("to")?)?,
+                    target: p.text("target")?,
+                    conflict: p.get::<Option<Conflict>>("conflict")?.unwrap_or_default(),
+                    cut: p.0["cut"] == true,
+                };
+                return Ok(self.copy_files(job).into());
             }
+            "files.take" => {
+                return Ok(json!(self.take_files(self.side(p.get("id")?)?, p.get("paths")?)?));
+            }
+            "files.compare" => {
+                let (from, to) = (self.side(p.get("from")?)?, self.side(p.get("to")?)?);
+                return self.compare_folders(&from, &p.text("source")?, &to, &p.text("target")?).await;
+            }
+            "files.sync" => {
+                return Ok(self.sync_folders(&p.text("plan")?, p.0["delete"] == true, p.0["older"] == true)?.into());
+            }
+            "files.edit" => {
+                self.edit_outside(self.session(&p.text("id")?)?, &p.text("path")?).await?;
+                return done;
+            }
+            "files.stop" => {
+                self.stop_transfer(&p.text("id")?);
+                return done;
+            }
+            _ => {}
+        }
+        let side = self.side(p.get("id")?)?;
+        match method {
+            "files.list" => files::list(&side, &p.text("path")?).await,
+            "files.mkdir" => files::make_dir(&side, &p.text("dir")?, &p.text("name")?).await.and(done),
+            "files.rename" => files::rename(&side, &p.text("path")?, &p.text("name")?).await.and(done),
+            "files.chmod" => files::set_mode(&side, &p.text("path")?, p.get("mode")?).await.and(done),
+            "files.remove" => files::remove(&side, &p.get::<Vec<String>>("paths")?).await.and(done),
+            "files.read" => files::read_text(&side, &p.text("path")?).await,
+            "files.write" => files::write_text(&side, &p.text("path")?, &p.text("text")?, p.get("modified")?).await,
             _ => Err(Error::Invalid(format!("Unknown method {method:?}."))),
         }
     }

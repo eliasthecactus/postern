@@ -1,7 +1,19 @@
 // The JSON the engine speaks. It mirrors crates/core/src/model.rs.
 
 export type Protocol =
-  "ssh" | "sftp" | "rdp" | "vnc" | "telnet" | "serial" | "local" | "web" | "app" | "guacamole" | "proxmox";
+  | "ssh"
+  | "sftp"
+  | "rdp"
+  | "vnc"
+  | "telnet"
+  | "serial"
+  | "local"
+  | "web"
+  | "app"
+  | "guacamole"
+  | "proxmox"
+  | "container"
+  | "hyperv";
 
 /** From the engine: `true` or `false` says whether a value is stored. To the engine: `true` keeps it, text replaces it. */
 export type Secret = { $secret: boolean | string };
@@ -12,6 +24,8 @@ export type Login = {
   password: Secret;
   privateKey: Secret;
   passphrase: Secret;
+  /** What an authority says about the key, in the format of OpenSSH. Not secret. */
+  certificate: string;
   useAgent: boolean;
   totp: Secret;
 };
@@ -52,7 +66,8 @@ export type Forward = {
   autoStart: boolean;
 };
 
-export type PlatformKind = "guacamole" | "proxmox" | "vsphere";
+export type PlatformKind =
+  "guacamole" | "proxmox" | "vsphere" | "hyperv" | "docker" | "kubernetes" | "aws" | "azure" | "gcloud";
 /** Makes a folder show the machines of another system. */
 export type Platform = {
   kind: PlatformKind;
@@ -63,7 +78,16 @@ export type Platform = {
   apiToken: boolean;
   insecure: boolean;
   autoRefresh: boolean;
+  /** The SSH connection on whose server the command-line program runs. Without one it runs here. */
+  runOn: string | null;
+  /** Another program than the usual one. */
+  program: string;
+  /** Context, profile, subscription, project or server. */
+  scope: string;
+  /** Namespace or region. */
+  area: string;
 };
+export type Drive = { name: string; path: string; readOnly: boolean };
 /** What an entry is on the platform it came from. */
 export type Remote = {
   platformId: string;
@@ -106,12 +130,18 @@ export type Node = {
     height: number;
     scale: number;
     clipboard: boolean;
+    clipboardFiles: boolean;
     sound: boolean;
     nla: boolean;
     adminSession: boolean;
     keyboardLayout: number;
     gateway: { host: string; preferDirect: boolean; credentialId: string };
     external: boolean;
+    allMonitors: boolean;
+    drives: Drive[];
+    printers: boolean;
+    smartCard: boolean;
+    microphone: boolean;
   };
   vnc: { viewOnly: boolean; shared: boolean; quality: number | null };
   serial: { device: string; baud: number; dataBits: number; parity: string; stopBits: number; flow: string };
@@ -219,6 +249,15 @@ export type ShareState = {
   requests?: JoinRequest[];
 };
 
+/** What a tab shows: one session, or two halves. */
+export type Pane =
+  { nodeId: string; view?: How; protocol?: Protocol } | { dir: "row" | "column"; ratio: number; a: Pane; b: Pane };
+/** Another way to open a connection than the usual one. */
+export type How = "sftp" | "tunnel" | "text" | "logs" | "enhanced";
+export type Workspace = { id: string; name: string; tabs: Pane[]; updatedAt: number };
+/** Things that were deleted together. */
+export type Trashed = { id: string; at: number; names: string[]; count: number };
+
 export type Doc = {
   name: string;
   nodes: Node[];
@@ -228,6 +267,9 @@ export type Doc = {
   knownHosts: KnownHost[];
   history: HistoryEntry[];
   shares: Share[];
+  workspaces: Workspace[];
+  /** The latest first. */
+  trash: Trashed[];
 };
 
 export type Status = {
@@ -277,6 +319,10 @@ export type UiSettings = {
   commandAsControl: boolean;
   /** What happens when `sudo` asks for a password that is known. */
   sudo: "offer" | "type" | "off";
+  /** Open the tabs of the last time without being asked. */
+  restoreTabs: boolean;
+  /** File lists show this computer next to the server. */
+  filesBeside: boolean;
   sidebarWidth: number;
   sidebarHidden: boolean;
   collapsed: string[];
@@ -284,8 +330,13 @@ export type UiSettings = {
 
 export type Settings = {
   autoLockMinutes: number;
+  lockWithComputer: boolean;
   clipboardClearSeconds: number;
   logDir: string | null;
+  /** Recordings are plain text instead of encrypted. */
+  logsReadable: boolean;
+  /** The program for files of a server. Empty for the usual one. */
+  editor: string;
   ui: UiSettings;
 };
 
@@ -300,6 +351,7 @@ export type PromptField = {
 export type Prompt =
   | { type: "fields"; title: string; message: string; fields: PromptField[] }
   | { type: "confirm"; title: string; message: string; detail: string; confirm: string }
+  | { type: "choice"; title: string; message: string; detail: string; choices: { value: string; label: string }[] }
   | {
       type: "identity";
       scheme: string;
@@ -314,13 +366,40 @@ export type PendingPrompt = { id: string; sessionId: string | null; prompt: Prom
 
 export type Transfer = {
   id: string;
-  sessionId: string;
+  /** The sessions it reads from and writes to. */
+  sessionIds: string[];
   name: string;
-  direction: "upload" | "download";
+  direction: "upload" | "download" | "copy" | "edit";
   done: number;
   total: number;
-  state: "running" | "done" | "failed";
+  state: "running" | "done" | "failed" | "cancelled";
   message: string;
+};
+
+/** How one server answered a command that went to many. */
+export type RunAnswer = {
+  id: string;
+  nodeId: string;
+  state: "running" | "done" | "failed" | "cancelled";
+  output?: string;
+  /** There was more output than is kept. */
+  cut?: boolean;
+  status?: number | null;
+  message?: string;
+};
+
+export type Recording = {
+  id: string;
+  nodeId: string;
+  name: string;
+  target: string;
+  username: string;
+  protocol: Protocol;
+  startedAt: number;
+  endedAt: number | null;
+  cols: number;
+  rows: number;
+  size: number;
 };
 
 export type FileEntry = {
@@ -351,7 +430,7 @@ export type ImportPreview = {
 export type OpenRequest = {
   nodeId?: string;
   node?: Node;
-  view?: "sftp" | "tunnel" | "text";
+  view?: How;
   protocol?: Protocol;
   timezone?: string;
   cols?: number;
@@ -374,6 +453,9 @@ export type SessionEvent =
   | { type: "banner" | "notice"; message: string }
   | { type: "exit"; status: number }
   | { type: "forward"; id: string; state: "listening" | "failed"; message: string; port: number }
+  /** Files were copied on the remote desktop. None means that there is nothing to fetch any more. */
+  | { type: "copied"; names: string[]; bytes: number; count: number }
+  | { type: "recording"; on: boolean }
   | { type: "size"; width: number; height: number }
   | { type: "pointer"; style: "default" | "none" }
   | { type: "rfb" }

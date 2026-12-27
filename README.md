@@ -25,14 +25,16 @@ Free and open source, for Linux, Windows and macOS.
 ## What it does
 
 - **Connects to nearly everything**: SSH, SFTP, RDP, VNC, Telnet, serial ports, web pages, local shells and external programs, in tabs and splits.
-- **Shows what is there**: the machines of Proxmox VE, vCenter and ESXi with their power switches, and the connections of Apache Guacamole.
+- **Shows what is there**: the machines of Proxmox VE, vCenter, ESXi and Hyper-V, of Amazon, Azure and Google, the containers of Docker and Kubernetes, and the connections of Apache Guacamole.
 - **Opens secrets of Delinea Secret Server** right from its folders or the search, also through a distributed engine.
 - **Gets logins from where they belong**: Delinea Secret Server and Platform, CyberArk, HashiCorp Vault, OpenBao, 1Password and Bitwarden. Fetched when you connect, handed back when you are done, never written down.
 - **Works for a team**: a [shared vault](https://eliasthecactus.github.io/postern/share/) keeps everyone's connections the same. With invites, approval and roles, over a small server of your own that cannot read any of it.
+- **Moves files**: your computer beside the server, copy and paste in both directions, folders kept the same, and your own editor for what is on the other side.
 - **Goes the long way round**: jump hosts behind jump hosts, SOCKS and HTTP proxies, tunnels, RD Gateway. For RDP and VNC too.
-- **Saves you typing**: a login or a jump host on a folder applies to everything in it. One-time codes answer themselves, and `sudo` gets its password with one click.
+- **Saves you typing**: a login or a jump host on a folder applies to everything in it. One-time codes answer themselves, `sudo` gets its password with one click, and one command runs on as many servers as you like.
 - **Opens quickly**: with Touch ID or Windows Hello, [from the command line](https://eliasthecactus.github.io/postern/guide/command-line), or without a vault when you only need one connection.
 - **Reads your old files**: mRemoteNG, Royal TS and TSX, Remote Desktop Manager, PuTTY, OpenSSH, `.rdp` and CSV.
+- **Forgives**: deleted connections wait in a trash, backups go back a year, and recordings of a terminal are encrypted, searchable and can be played back.
 - **Updates itself**, from the releases here, and only with a valid signature.
 
 <table>
@@ -68,9 +70,9 @@ The vault is always encrypted (Argon2id, XChaCha20-Poly1305). Servers have to sh
 ## Good to know
 
 - Postern is young. Keep your old tool around for a while.
-- The connectors for **Delinea** and **CyberArk** were built from the public API documentation and tested against simulated servers, not real ones. [Tell us how it went](https://github.com/eliasthecactus/postern/issues) if you use them.
-- **Proxmox** support was tested against a stand-in too, and vCenter against VMware's simulator. Guacamole was tested with a real server.
-- RDP has no drive, printer or multi-monitor support yet. One switch opens such a connection in your system's own client instead.
+- **Delinea**, **Proxmox**, **Guacamole** and **OpenBao** were tried with real systems. The connector for **CyberArk** was built from the public API documentation and tested against a simulated server, and **vCenter** against VMware's simulator. [Tell us how it went](https://github.com/eliasthecactus/postern/issues) if you use them.
+- **Hyper-V, Kubernetes and the clouds** are new, and were tested with recorded answers of their programs only.
+- RDP in a tab uses one monitor. One switch opens such a connection in your system's own client instead.
 
 ## Build it yourself
 

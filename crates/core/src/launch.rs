@@ -27,19 +27,49 @@ impl Core {
             |args: &[String]| std::iter::once(program.to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>();
         let command = line(args);
         // The folder counts too: "make" means something else in another place.
-        let digest = Sha256::digest(match filled {
+        let what = match filled {
             None => serde_json::to_vec(&(&command, folder))?,
             Some(filled) => serde_json::to_vec(&(&command, folder, filled))?,
-        });
-        let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        let trusted = |s: &crate::state::Settings| s.trusted_programs.contains(&key);
-        if trusted(&self.settings()) {
+        };
+        let message = "This connection starts a program on your computer. You are asked once per command.";
+        self.confirm_command(&what, message, shown(&filled.map_or(command, line), folder), session, false).await
+    }
+
+    /// The same for the program that a platform is reached with. `server` is where it runs, if that is not here.
+    pub(crate) async fn confirm_tool(
+        &self,
+        words: &[String],
+        server: Option<&str>,
+        session: Option<&str>,
+        quiet: bool,
+    ) -> Result<()> {
+        let message = match server {
+            None => "This folder starts a program on your computer, with different arguments each time.".to_owned(),
+            Some(server) => format!("This folder starts a program on {server}, with different arguments each time."),
+        };
+        self.confirm_command(&serde_json::to_vec(&("tool", words, server))?, &message, shown(words, ""), session, quiet)
+            .await
+    }
+
+    async fn confirm_command(
+        &self,
+        what: &[u8],
+        message: &str,
+        detail: String,
+        session: Option<&str>,
+        quiet: bool,
+    ) -> Result<()> {
+        let key: String = Sha256::digest(what).iter().map(|b| format!("{b:02x}")).collect();
+        if self.settings().trusted_programs.contains(&key) {
             return Ok(());
+        }
+        if quiet {
+            return Err(Error::Cancelled);
         }
         let prompt = Prompt::Confirm {
             title: "Run this program?".into(),
-            message: "This connection starts a program on your computer. You are asked once per command.".into(),
-            detail: shown(&filled.map_or(command, line), folder),
+            message: message.into(),
+            detail,
             confirm: "Run it".into(),
         };
         if self.prompter.ask(session, prompt).await? != serde_json::Value::Bool(true) {
@@ -66,7 +96,7 @@ impl Core {
                 let shown = (special && filled != *args).then_some(filled.as_slice());
                 self.confirm_program(program, args, shown, "", None).await?;
                 spawn(program, &filled)?;
-                self.record_start(node, &login.username);
+                self.record_opened(node, &login.username);
                 Ok(())
             }
             Protocol::Rdp => {
@@ -97,7 +127,7 @@ impl Core {
                     let _ = std::fs::remove_file(file);
                 });
                 started?;
-                self.record_start(node, &login.username);
+                self.record_opened(node, &login.username);
                 Ok(())
             }
             _ => Err(Error::invalid("This connection opens in a tab.")),
@@ -106,7 +136,7 @@ impl Core {
 }
 
 /// A host, user or display name that no shell would take for anything else.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     !text.contains(" -") && text.chars().all(|c| c.is_alphanumeric() || " .,-_:@[]/+".contains(c))
 }
 
@@ -133,7 +163,7 @@ fn fill(argument: &str, node: &Node, login: &Login) -> Result<String> {
     Ok(filled)
 }
 
-fn spawn(program: &str, args: &[String]) -> Result<()> {
+pub(crate) fn spawn(program: &str, args: &[String]) -> Result<()> {
     let path = find_program(program).ok_or_else(|| Error::NotFound(format!("The program {program:?}")))?;
     let mut child = std::process::Command::new(path)
         .args(args)
@@ -155,6 +185,13 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     Ok(options.open(path)?.write_all(text.as_bytes())?)
 }
 
+/// `C:\` and nothing below it, as the list of drives in an `.rdp` file has it.
+fn letter(path: &str) -> Option<String> {
+    let mut chars = path.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    matches!(chars.as_str(), ":" | ":\\" | ":/").then(|| format!("{drive}:\\;"))
+}
+
 fn rdp_file(node: &Node, login: &Login) -> String {
     // A line break in a value could add settings of its own.
     let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
@@ -168,7 +205,12 @@ fn rdp_file(node: &Node, login: &Login) -> String {
         format!("administrative session:i:{}", u8::from(node.rdp.admin_session)),
         "authentication level:i:2".into(),
         "prompt for credentials:i:0".into(),
-        "drivestoredirect:s:".into(),
+        format!("audiocapturemode:i:{}", u8::from(node.rdp.microphone)),
+        format!("redirectprinters:i:{}", u8::from(node.rdp.printers)),
+        format!("redirectsmartcards:i:{}", u8::from(node.rdp.smart_card)),
+        format!("use multimon:i:{}", u8::from(node.rdp.all_monitors)),
+        // Windows takes whole drives here. Folders are for the built-in client.
+        format!("drivestoredirect:s:{}", node.rdp.drives.iter().filter_map(|d| letter(&d.path)).collect::<String>()),
     ];
     if !node.rdp.gateway.host.is_empty() {
         lines.push(format!("gatewayhostname:s:{}", clean(&node.rdp.gateway.host)));
@@ -203,10 +245,14 @@ mod tests {
 
     #[test]
     fn rdp_files_carry_no_password_and_no_injected_lines() {
-        let node = Node { host: "srv\r\nalternate shell:s:cmd".into(), protocol: Protocol::Rdp, ..Node::default() };
+        let mut node = Node { host: "srv\r\nalternate shell:s:cmd".into(), protocol: Protocol::Rdp, ..Node::default() };
+        for path in ["D:\\", "C:\\Users", "/home/anna"] {
+            node.rdp.drives.push(Drive { path: path.into(), ..Drive::default() });
+        }
         let login = Login { username: "bob".into(), password: "tops3cret".into(), ..Login::default() };
         let text = rdp_file(&node, &login);
         assert!(!text.contains("tops3cret"));
+        assert!(text.lines().any(|l| l == "drivestoredirect:s:D:\\;"), "{text}");
         assert!(!text.lines().any(|l| l.starts_with("alternate shell")));
     }
 }
