@@ -5255,6 +5255,10 @@ dependencies = [
 name = "postern"
 version = "0.2.0"
 dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "postern-core",
  "serde_json",
  "tauri",
@@ -5268,6 +5272,7 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "url",
+ "windows-registry 0.6.1",
  "windows-sys 0.61.2",
 ]
 

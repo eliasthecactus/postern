@@ -12,9 +12,10 @@ use crate::{
     import,
     model::*,
     net,
+    pam::Wish,
     secret::{self, Secret},
     session::{Input, forward, serial, sftp},
-    state::Core,
+    state::{Core, Resolved},
     totp::Totp,
 };
 
@@ -79,8 +80,39 @@ impl Core {
             "provider.test" => Ok(self.pam_client(&p.text("id")?)?.test(&self.prompter).await?.into()),
             "provider.search" => {
                 let client = self.pam_client(&p.text("id")?)?;
+                if p.0["quiet"] == true && !client.is_ready().await {
+                    return done;
+                }
                 Ok(json!(client.search(&p.text("query")?, &self.prompter).await?))
             }
+            "provider.folders" => Ok(json!(self.pam_client(&p.text("id")?)?.folders(&self.prompter).await?)),
+            "provider.secrets" => {
+                let client = self.pam_client(&p.text("id")?)?;
+                Ok(json!(client.secrets_in(&p.text("folder")?, &self.prompter).await?))
+            }
+            "provider.launch" => {
+                let wish = Wish {
+                    protocol: p.get("protocol")?,
+                    files: p.0["files"] == true,
+                    proxy: p.0["proxy"] == true,
+                    host: p.get::<Option<String>>("host")?.unwrap_or_default(),
+                    save: p.0["save"] == true,
+                };
+                let client = self.pam_client(&p.text("id")?)?;
+                let (node, files) = client.launch(&p.text("secret")?, &wish, &self.prompter).await?;
+                Ok(json!({ "node": node, "files": files }))
+            }
+            "provider.copy" => {
+                let (client, field) = (self.pam_client(&p.text("id")?)?, p.text("field")?);
+                let mut resolved = Resolved::default();
+                if field == "username" {
+                    resolved.login.username = client.account(&p.text("secret")?, &self.prompter).await?;
+                } else {
+                    resolved = client.fetch(&p.text("secret")?, &self.prompter, None).await?;
+                }
+                self.copy_field(resolved, &field)
+            }
+            "website.open" => Ok(json!(self.website_link(&p.text("link")?).await?)),
             "net.probe" => self.probe(p.get("ids")?).await,
             "net.wake" => {
                 net::wake_on_lan(&self.node(&p.text("id")?)?.mac).await?;
@@ -372,6 +404,10 @@ impl Core {
     /// Copies part of the login a connection would use, wherever it is stored.
     async fn copy_login(self: &Arc<Self>, id: &str, field: &str) -> Result<Value> {
         let resolved = self.stored_login(&self.node(id)?, None).await?;
+        self.copy_field(resolved, field)
+    }
+
+    fn copy_field(&self, resolved: Resolved, field: &str) -> Result<Value> {
         let login = resolved.login;
         let value = match field {
             "username" => {

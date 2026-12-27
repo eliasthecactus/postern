@@ -60,13 +60,17 @@ To limit the damage, Postern types it only within 15 seconds after you pressed E
 
 Questions that come from a server are marked as such.
 
+## Links from a website
+
+You can let Postern take over [launches from the website of a Secret Server](/logins/delinea#launches-from-the-website). It is off until you turn it on. Any page can open such a link, so a link only ever leads to a question: Postern shows a secret, and connects after you pressed <kbd>Enter</kbd>, which does nothing in the first half second. It talks only to the Secret Servers you set up, whatever address is in the link, and the launch of somebody else is never presented as yours.
+
 ## Shared vaults
 
 Entries that you [share](/share/) are encrypted before they leave your computer. The server passes them on and can neither read them nor let anyone in, because every app checks an owner's signature for that. It does see the names of members and when something changes. [What the server can see](/share/server#what-the-server-can-see), and [how it works](/develop/sharing).
 
 - **Everyone in a shared vault can find out its passwords**, whatever their role. Personal logins and PAM accounts stay personal.
 - **Someone who is removed** gets nothing new. What they knew, they still know, so change those passwords.
-- **Someone who may edit** can change where a shared connection leads. Before your own login or PAM account goes to a new place, and before a command, a tunnel or a program starts, Postern asks you.
+- **Someone who may edit** can change where a shared connection leads. Before your own login or PAM account goes to a new place, or around the proxy it used until now, and before a command, a tunnel or a program starts, Postern asks you.
 
 ## Updates
 

@@ -47,7 +47,7 @@ export async function openApp(page: Page) {
   page.on("pageerror", (e) => problems.push(String(e)));
   page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
   await page.goto("/");
-  await expect(page.getByRole("tree")).toBeVisible();
+  await expect(page.getByRole("tree", { name: "Connections" })).toBeVisible();
   return problems;
 }
 

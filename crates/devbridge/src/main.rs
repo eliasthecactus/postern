@@ -85,6 +85,10 @@ async fn rpc(
     if *auth.token != *app.token {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if method == "dev.website" {
+        let _ = app.core.update_settings(|s| s.website_launcher.on = params["on"] == true);
+        return Json(Value::Null).into_response();
+    }
     // What a second start of the app hands to the first one.
     if method == "dev.invoke" {
         let given = params["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned));

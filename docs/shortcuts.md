@@ -14,6 +14,7 @@ On Windows and Linux they use <kbd>Ctrl</kbd><kbd>Shift</kbd>, so that every pla
 | Type the password | <kbd>⌘P</kbd> | <kbd>Ctrl+Shift+P</kbd> |
 | Find in the terminal | <kbd>⌘F</kbd> | <kbd>Ctrl+Shift+F</kbd> |
 | Text larger, smaller, normal | <kbd>⌘+</kbd> <kbd>⌘-</kbd> <kbd>⌘0</kbd> | <kbd>Ctrl+Shift++</kbd> <kbd>-</kbd> <kbd>0</kbd> |
+| Only this session, full screen, and back | <kbd>⌘↩</kbd> | <kbd>Ctrl+Shift+Enter</kbd> |
 | Sidebar | <kbd>⌘B</kbd> | <kbd>Ctrl+Shift+B</kbd> |
 | Settings | <kbd>⌘,</kbd> | <kbd>Ctrl+Shift+,</kbd> |
 | Lock | <kbd>⌘L</kbd> | <kbd>Ctrl+Shift+L</kbd> |

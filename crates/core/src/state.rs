@@ -21,7 +21,7 @@ use crate::{
     error::{Error, Result},
     events::Emit,
     model::*,
-    pam::{Lease, PamClient},
+    pam::{Lease, PamClient, Proxied},
     platform::PlatformClient,
     prompt::{Field, Prompt, Prompter},
     secret,
@@ -49,8 +49,18 @@ pub struct Settings {
     pub log_dir: Option<PathBuf>,
     /// Hashes of external commands the user has agreed to run.
     pub trusted_programs: Vec<String>,
+    /// Whether the links of a Secret Server's website are for us.
+    pub website_launcher: WebsiteLauncher,
     /// Appearance and behaviour owned by the UI.
     pub ui: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebsiteLauncher {
+    pub on: bool,
+    /// Who had the links before, in the words of the operating system. They get them back.
+    pub before: Option<String>,
 }
 
 impl Default for Settings {
@@ -64,6 +74,7 @@ impl Default for Settings {
             clipboard_clear_seconds: 30,
             log_dir: None,
             trusted_programs: Vec::new(),
+            website_launcher: WebsiteLauncher::default(),
             ui: json!({}),
         }
     }
@@ -295,7 +306,8 @@ impl Core {
             session.forget_password();
         }
         self.shares.stop();
-        self.pam.lock().unwrap().clear();
+        let clients = std::mem::take(&mut *self.pam.lock().unwrap());
+        clients.values().for_each(|client| client.close());
         self.platforms.lock().unwrap().clear();
         self.imports.lock().unwrap().clear();
         self.prompter.cancel_all();
@@ -596,6 +608,32 @@ impl Core {
         }
     }
 
+    /// The secret of an entry that goes through the proxy of Secret Server.
+    fn proxied(&self, node: &Node) -> Result<Option<PamRef>> {
+        let secret = match self.effective_auth(node)? {
+            Auth::Pam { secret } => secret,
+            Auth::Saved { credential_id } => match self.credential_login(&credential_id)? {
+                CredentialSource::Pam { secret } => secret,
+                CredentialSource::Login { .. } => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(secret).filter(|s| s.proxy))
+    }
+
+    pub fn is_proxied(&self, node: &Node) -> Result<bool> {
+        Ok(self.proxied(node)?.is_some())
+    }
+
+    /// Where to connect to, and with which login, when the login of an entry is a secret that goes through the proxy
+    /// of Secret Server.
+    pub async fn through_proxy(&self, node: &Node, session: Option<&str>) -> Result<Option<Proxied>> {
+        let Some(secret) = self.proxied(node)? else { return Ok(None) };
+        self.agree(node, false, session, false).await?;
+        let client = self.pam_client(&secret.provider_id)?;
+        client.proxy(&secret.secret_id, node, &self.prompter, session).await.map(Some)
+    }
+
     async fn fetch_pam(&self, secret: &PamRef, session: Option<&str>) -> Result<Resolved> {
         let client = self.pam_client(&secret.provider_id)?;
         let mut resolved = client.fetch(&secret.secret_id, &self.prompter, session).await?;
@@ -618,7 +656,9 @@ impl Core {
             return Ok(client.clone());
         }
         let client = Arc::new(PamClient::new(provider)?);
-        clients.insert(id.to_owned(), client.clone());
+        if let Some(old) = clients.insert(id.to_owned(), client.clone()) {
+            old.close();
+        }
         Ok(client)
     }
 

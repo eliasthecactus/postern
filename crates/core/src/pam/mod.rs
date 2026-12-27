@@ -7,10 +7,18 @@ mod cli;
 mod cyberark;
 mod delinea;
 mod hashicorp;
+mod launcher;
+mod website;
+
+pub use launcher::{Proxied, Wish};
+pub use website::SCHEME;
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -81,6 +89,8 @@ pub struct SecretSummary {
     pub kind: String,
     /// A folder to descend into rather than a secret.
     pub folder: bool,
+    /// Whether the PAM system itself opens sessions with it.
+    pub launch: bool,
 }
 
 #[derive(Clone)]
@@ -110,6 +120,14 @@ pub struct PamClient {
     base: Mutex<Option<String>>,
     /// How many live connections use each checked-out secret.
     leases: std::sync::Mutex<HashMap<String, usize>>,
+    /// Secrets that were read to launch them, until their session starts.
+    opened: std::sync::Mutex<HashMap<u64, (Instant, launcher::Opened)>>,
+    /// Where secrets without a computer of their own were used last.
+    computers: std::sync::Mutex<HashMap<u64, String>>,
+    /// The last sign-in failed. Trying the same password again could lock the account.
+    refused: AtomicBool,
+    /// The vault was locked, or the provider changed. What is still running may end, but nothing waits here any more.
+    closed: AtomicBool,
 }
 
 impl PamClient {
@@ -131,7 +149,18 @@ impl PamClient {
             token: Mutex::default(),
             base: Mutex::default(),
             leases: std::sync::Mutex::default(),
+            opened: std::sync::Mutex::default(),
+            computers: std::sync::Mutex::default(),
+            refused: AtomicBool::default(),
+            closed: AtomicBool::default(),
         })
+    }
+
+    /// Forgets the secrets that wait for a session. Their check-outs hold on to this client, so it would stay.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let opened = std::mem::take(&mut *self.opened.lock().unwrap());
+        drop(opened);
     }
 
     /// Signs in and makes one harmless request.
@@ -144,6 +173,31 @@ impl PamClient {
             _ => self.search("", prompter).await?,
         };
         Ok(format!("Signed in. {} entries visible.", found.len()))
+    }
+
+    /// Whether a request needs nobody at the keyboard. Something typed into a search box is no reason to ask for a
+    /// password, and none to repeat one that was refused.
+    pub async fn is_ready(&self) -> bool {
+        self.token.lock().await.as_ref().is_some_and(Token::is_valid) || self.can_sign_in()
+    }
+
+    /// Whether everything for a sign-in is stored, and may still work.
+    fn can_sign_in(&self) -> bool {
+        let p = &self.provider;
+        !self.refused.load(Ordering::SeqCst)
+            && match p.kind {
+                ProviderKind::SecretServer if p.method == "token" => !p.token.is_empty(),
+                ProviderKind::SecretServer => !p.ask_otp && !p.username.is_empty() && !p.password.is_empty(),
+                ProviderKind::DelineaPlatform => true,
+                _ => false,
+            }
+    }
+
+    /// Remembers what a server said to a sign-in.
+    fn signed_in(&self, status: StatusCode) {
+        if status.is_success() || status.is_client_error() {
+            self.refused.store(!status.is_success(), Ordering::SeqCst);
+        }
     }
 
     pub async fn search(&self, query: &str, prompter: &Prompter) -> Result<Vec<SecretSummary>> {

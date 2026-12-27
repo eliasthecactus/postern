@@ -26,6 +26,7 @@ Free and open source, for Linux, Windows and macOS.
 
 - **Connects to nearly everything**: SSH, SFTP, RDP, VNC, Telnet, serial ports, web pages, local shells and external programs, in tabs and splits.
 - **Shows what is there**: the machines of Proxmox VE, vCenter and ESXi with their power switches, and the connections of Apache Guacamole.
+- **Opens secrets of Delinea Secret Server** right from its folders or the search, also through a distributed engine.
 - **Gets logins from where they belong**: Delinea Secret Server and Platform, CyberArk, HashiCorp Vault, OpenBao, 1Password and Bitwarden. Fetched when you connect, handed back when you are done, never written down.
 - **Works for a team**: a [shared vault](https://eliasthecactus.github.io/postern/share/) keeps everyone's connections the same. With invites, approval and roles, over a small server of your own that cannot read any of it.
 - **Goes the long way round**: jump hosts behind jump hosts, SOCKS and HTTP proxies, tunnels, RD Gateway. For RDP and VNC too.

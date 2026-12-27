@@ -227,6 +227,23 @@ async fn our_account_fetches_another_secret_only_after_a_question() {
     cancelled(&ben, "web").await;
     assert!(questions(&ben)[0].contains("secret 7 from"));
     assert!(spy.heard().contains("web-pw") && !spy.heard().contains("only-ben"));
+
+    // A yes to the proxy of Secret Server, which keeps the password to itself, is no yes to going around it.
+    let proxy = async |on: bool| {
+        let mut credential = doc(&olga).await["credentials"][0].clone();
+        credential["source"]["proxy"] = on.into();
+        olga.save("credentials", credential).await;
+        until("the proxy", async || doc(&ben).await["credentials"][0]["source"]["proxy"] == on).await;
+    };
+    proxy(true).await;
+    *yes.lock().unwrap() = true;
+    open(&ben, "web").await.ended().await;
+    assert!(questions(&ben)[0].contains("with your account, through its proxy"));
+    proxy(false).await;
+    *yes.lock().unwrap() = false;
+    cancelled(&ben, "web").await;
+    assert!(questions(&ben)[0].ends_with("with your account"));
+    assert!(!spy.heard().contains("only-ben"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

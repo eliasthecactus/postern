@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowDownToLine,
   ArrowUpCircle,
@@ -23,6 +24,7 @@ import { duration, when } from "../lib/format";
 import { keyHint } from "../lib/keys";
 import { emptyLogin, newCredential, newProvider, PROTOCOLS, PROVIDERS } from "../lib/model";
 import { openLink, pickFile, pickFolder, pickSave } from "../lib/platform";
+import { secretServers } from "../lib/secrets";
 import { mayEdit, nameOf } from "../lib/shares";
 import {
   ask,
@@ -404,6 +406,7 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
                             label: "",
                             username: "",
                             domain: "",
+                            proxy: false,
                           },
                   })
                 }
@@ -439,6 +442,24 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
 }
 
 // PAM providers
+
+/** Launches from the website of Secret Server, which are for Delinea's own launcher otherwise. */
+function WebsiteLinks() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const change = (take?: boolean) =>
+    attempt(async () => setOn(await invoke<boolean>("website_links", { take: take ?? null })));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asks once
+  useEffect(() => void change(), []);
+  if (on === null) return null;
+  return (
+    <Switch
+      label="Open launches from the Secret Server website here"
+      hint="Takes them over from Delinea's launcher, until you turn this off. Postern shows you the secret first, and connects when you say so."
+      checked={on}
+      onChange={(on) => void change(on)}
+    />
+  );
+}
 
 function Providers({ doc, title }: { doc: Doc; title: Title }) {
   const [editing, setEditing] = useState<Provider | null>(null);
@@ -501,6 +522,7 @@ function Providers({ doc, title }: { doc: Doc; title: Title }) {
           Works with Delinea Secret Server and Platform, CyberArk, HashiCorp Vault, OpenBao, 1Password and Bitwarden.
         </p>
       )}
+      {inApp && secretServers(doc).length > 0 && <WebsiteLinks />}
       {editing && (
         <ItemSheet
           label={editing.id ? `Edit ${editing.name}` : "Add a provider"}

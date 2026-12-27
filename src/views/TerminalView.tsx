@@ -268,6 +268,10 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
   useEffect(() => {
     if (!visible) return;
     let addon: WebglAddon | null = null;
+    // A font file is loaded when its first letter is needed. The letters drawn until then come from another font,
+    // and would be used again and again.
+    const redraw = () => term.current?.terminal.clearTextureAtlas();
+    document.fonts.addEventListener("loadingdone", redraw);
     try {
       addon = new WebglAddon();
       addon.onContextLoss(() => addon?.dispose());
@@ -276,6 +280,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       addon = null; // The DOM renderer takes over.
     }
     return () => {
+      document.fonts.removeEventListener("loadingdone", redraw);
       try {
         addon?.dispose();
       } catch {

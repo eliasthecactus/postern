@@ -299,12 +299,12 @@ impl Core {
 
     /// A loopback port that leads to the target through the node's jump host or proxy, for clients
     /// that insist on opening their own TCP connection. `None` when the target is reachable directly.
-    pub(crate) async fn loopback_bridge(self: &Arc<Self>, session: &Arc<Session>) -> Result<Option<u16>> {
-        if matches!(self.effective_via(&session.node)?, Via::Inherit | Via::Direct) {
+    pub(crate) async fn loopback_bridge(self: &Arc<Self>, session: &Arc<Session>, node: &Node) -> Result<Option<u16>> {
+        if matches!(self.effective_via(node)?, Via::Inherit | Via::Direct) {
             return Ok(None);
         }
         // Dial once up front, so an unreachable jump host fails here with a useful message.
-        let node = session.node.clone();
+        let node = node.clone();
         let first = self.dial(&node, &node.host, node.port_or_default(), Some(&session.id), 0).await?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();

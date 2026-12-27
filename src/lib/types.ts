@@ -16,7 +16,14 @@ export type Login = {
   totp: Secret;
 };
 
-export type PamRef = { providerId: string; secretId: string; label: string; username: string; domain: string };
+export type PamRef = {
+  providerId: string;
+  secretId: string;
+  label: string;
+  username: string;
+  domain: string;
+  proxy: boolean;
+};
 
 export type Auth =
   | { mode: "inherit" }
@@ -247,7 +254,12 @@ export type Invocation = {
   view: "sftp" | "tunnel" | null;
   vault: string | null;
   withoutVault: boolean;
+  /** A link from the website of a Secret Server. */
+  website: string | null;
 };
+
+/** What the website of a Secret Server probably wanted to open, the most likely secret first. */
+export type Offer = { provider: string; secrets: SecretSummary[]; sure: boolean; host: string };
 
 export type UiSettings = {
   theme: "system" | "dark" | "light";
@@ -277,7 +289,14 @@ export type Settings = {
   ui: UiSettings;
 };
 
-export type PromptField = { name: string; label: string; secret: boolean; value: string; optional: boolean };
+export type PromptField = {
+  name: string;
+  label: string;
+  secret: boolean;
+  value: string;
+  optional: boolean;
+  options: string[];
+};
 export type Prompt =
   | { type: "fields"; title: string; message: string; fields: PromptField[] }
   | { type: "confirm"; title: string; message: string; detail: string; confirm: string }
@@ -314,7 +333,7 @@ export type FileEntry = {
   owner: string;
 };
 
-export type SecretSummary = { id: string; name: string; path: string; kind: string; folder: boolean };
+export type SecretSummary = { id: string; name: string; path: string; kind: string; folder: boolean; launch: boolean };
 
 export type ImportPreview = {
   format: string;

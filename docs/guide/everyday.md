@@ -21,6 +21,10 @@ Give the servers you use all day a star. They are on the start page, next to the
 - A dot on a tab means that something new was printed there.
 - **Type into all panes of this tab** sends your keys to every terminal in the tab. Good for the same change on five servers, so look twice before you press Enter.
 
+## Full screen
+
+<kbd>⌘↩</kbd> or <kbd>Ctrl+Shift+Enter</kbd> shows only the session you are in, on the whole screen, without sidebar, tabs or bars. So does the button in the bar at the bottom. The same keys bring you back, or **Leave full screen**, which appears when the mouse is at the top edge. While only one session is on the screen, what you type goes to that one, even if typing into all panes was turned on before.
+
 ## Several at once
 
 Select connections with <kbd>⌘</kbd> or <kbd>Ctrl</kbd> and a click, then right-click: connect to all of them, move or delete them. A folder has **Connect to all**.

@@ -60,6 +60,7 @@ impl PamClient {
             .into_iter()
             .flatten()
             .map(|i| SecretSummary {
+                launch: false,
                 id: text(&i["id"]),
                 name: text(&i["title"]),
                 path: text(&i["vault"]["name"]),
@@ -122,6 +123,7 @@ impl PamClient {
             .filter(|i| i["login"].is_object() || i["sshKey"].is_object())
             .take(100)
             .map(|i| SecretSummary {
+                launch: false,
                 id: text(&i["id"]),
                 name: text(&i["name"]),
                 path: text(&i["login"]["username"]),

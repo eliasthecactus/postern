@@ -68,6 +68,7 @@ import { Arch, Button, type Glow, IconButton, Modal } from "../ui/kit";
 import { type MenuItem, openMenu } from "../ui/menu";
 import { sessionDrag } from "./drop";
 import { KeepVault } from "./LockScreen";
+import { Secrets } from "./Secrets";
 
 const inPane = (tag: string) => !["INPUT", "TEXTAREA"].includes(tag);
 
@@ -546,6 +547,7 @@ export function Sidebar() {
         )}
         {nodes.length > 0 && !rows.length && <div className="empty">Nothing matches “{filter}”.</div>}
       </div>
+      <Secrets />
       {update && (
         <button type="button" className="update-pill" onClick={() => setStore({ section: "updates" })}>
           <ArrowUpCircle size={16} />

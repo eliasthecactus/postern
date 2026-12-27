@@ -24,6 +24,7 @@ use super::{Input, Session, forward};
 use crate::{
     error::{Error, Result},
     model::*,
+    pam::Proxied,
     prompt::Field,
     secret::Secret,
     state::Core,
@@ -240,6 +241,11 @@ impl Core {
         if let Some(conn) = self.ssh_alive(node) {
             return Ok(conn);
         }
+        let (target, given) = match self.through_proxy(node, session).await? {
+            Some(Proxied { node, resolved, user }) => (Cow::Owned(node), Some((resolved, user))),
+            None => (Cow::Borrowed(node), None),
+        };
+        let node: &Node = &target;
         let port = node.port_or_default();
         // Boxed because dialling through a jump host comes back here.
         let stream = Box::pin(self.dial(node, &node.host, port, session, depth)).await?;
@@ -265,7 +271,10 @@ impl Core {
             other => other,
         })?;
 
-        let resolved = self.resolve_login(node, session).await?;
+        let (resolved, behind) = match given {
+            Some((resolved, user)) => (resolved, Some(user)),
+            None => (self.resolve_login(node, session).await?, None),
+        };
         let mut login = resolved.login;
         if login.username.is_empty() {
             let field = vec![Field::text("username", "User name", "")];
@@ -274,13 +283,15 @@ impl Core {
                 self.prompter.fields(session, &title, "", field).await?.remove("username").unwrap_or_default();
         }
         let password = match self.authenticate(&mut handle, node, &login, session).await {
+            // The one for the proxy is no answer to `sudo` on the server behind it.
+            Ok(_) if behind.is_some() => Mutex::default(),
             Ok(password) => Mutex::new(password),
             Err(e) => {
                 let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
                 return Err(e);
             }
         };
-        let username = login.username.clone();
+        let username = behind.unwrap_or(login.username);
         let conn = Arc::new(SshConn { handle, remote, username, password, _lease: resolved.lease });
         if !node.id.is_empty() {
             let mut connections = self.connections.lock().unwrap();
@@ -426,6 +437,7 @@ impl Core {
                     .enumerate()
                     .filter(|(i, _)| answers[*i].is_none())
                     .map(|(i, p)| Field {
+                        options: vec![],
                         name: i.to_string(),
                         label: remote_text(&p.prompt, 100).trim_end_matches(':').to_owned(),
                         secret: !p.echo,

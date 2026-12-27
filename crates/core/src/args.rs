@@ -39,6 +39,8 @@ pub struct Invocation {
     pub view: Option<&'static str>,
     pub vault: Option<PathBuf>,
     pub without_vault: bool,
+    /// A link that the website of a Secret Server opened. The operating system starts us with it.
+    pub website: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,6 +58,10 @@ pub fn parse(args: impl IntoIterator<Item = String>, dir: &Path) -> Result<Parse
     let mut args = args.into_iter();
     let mut options = true;
     while let Some(arg) = args.next() {
+        // Whoever wrote the link gets to say nothing else.
+        if is_website_link(&arg) {
+            return Ok(Parsed::Do(Invocation { website: Some(arg), ..Invocation::default() }));
+        }
         // Finder used to add this one.
         if arg.is_empty() || arg.starts_with("-psn_") {
             continue;
@@ -106,6 +112,10 @@ pub fn parse(args: impl IntoIterator<Item = String>, dir: &Path) -> Result<Parse
     Ok(Parsed::Do(out))
 }
 
+fn is_website_link(arg: &str) -> bool {
+    arg.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(crate::pam::SCHEME))
+}
+
 /// `ssh://alice:secret@web01` without the secret, which would be shown while the vault is locked.
 fn without_password(address: &str) -> String {
     let (scheme, rest) = address.split_once("://").unwrap_or(("", address));
@@ -138,6 +148,8 @@ mod tests {
         assert_eq!(read(""), Ok(Parsed::Nothing));
         assert_eq!(read("-psn_0_12345"), Ok(Parsed::Nothing));
         assert_eq!(wish("alice@web01").address.as_deref(), Some("alice@web01"));
+        let link = "SSLauncher:///?ssurl=https%3A%2F%2Fss.example&guid=1";
+        assert_eq!(wish(link), Invocation { website: Some(link.into()), ..Invocation::default() });
         assert_eq!(wish("--open Production/web01 --files").view, Some("sftp"));
         assert_eq!(wish("--open=web01").open.as_deref(), Some("web01"));
         assert_eq!(wish("-- -odd").address.as_deref(), Some("-odd"));

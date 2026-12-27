@@ -54,9 +54,9 @@ export function LockScreen({ status }: { status: Status }) {
       <div data-tauri-drag-region />
       <div className="panel">
         <img src="/logo.svg" alt="" />
-        {wanted && (wanted.address || wanted.open) && (
+        {wanted && (wanted.address || wanted.open || wanted.website) && (
           <p className="note">
-            To connect to <strong>{wanted.address ?? wanted.open}</strong>
+            To connect to <strong>{wanted.address ?? wanted.open ?? "what you chose in Secret Server"}</strong>
           </p>
         )}
         {unlocking ? (

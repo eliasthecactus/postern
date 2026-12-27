@@ -101,7 +101,7 @@ test("an offer from before the lock does not outlive its question", async ({ pag
   await page.waitForTimeout(2500);
   await page.getByLabel("Master password").fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("tree")).toBeVisible();
+  await expect(page.getByRole("tree", { name: "Connections" })).toBeVisible();
   expect(await screenText(page)).toContain("gave-up");
   await expect(offer(page)).toHaveCount(0);
 });

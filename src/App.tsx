@@ -22,6 +22,7 @@ import {
 import { checkForUpdate } from "./lib/update";
 import { Ask, Prompts, Toasts, Transfers } from "./panels/Dialogs";
 import { Editor } from "./panels/Editor";
+import { FullScreen, toggleFullscreen } from "./panels/FullScreen";
 import { Home } from "./panels/Home";
 import { LockScreen } from "./panels/LockScreen";
 import { Palette } from "./panels/Palette";
@@ -81,6 +82,7 @@ function onShortcut(e: KeyboardEvent) {
     },
     b: () => void patchSettings({ ui: { sidebarHidden: !ui().sidebarHidden } }),
     l: () => void lock(),
+    enter: () => toggleFullscreen(),
     "[": () => step(-1),
     "]": () => step(1),
     ",": () => setStore({ section: "appearance" }),
@@ -109,6 +111,7 @@ export function App() {
     const tab = s.tabs.find((t) => t.id === s.active);
     return tab ? s.views[tab.focus] : undefined;
   });
+  const fullscreen = useStore((s) => s.fullscreen);
   const settings = useUi();
   const unlocked = !!status?.unlocked && !!doc;
   useTheme(settings.theme);
@@ -169,7 +172,7 @@ export function App() {
       {!unlocked && <LockScreen status={status} />}
       {/* Hidden, not removed: sessions keep running while the vault is locked. */}
       <div
-        className={`app ${settings.sidebarHidden ? "bare" : ""} ${mac}`}
+        className={`app ${settings.sidebarHidden || fullscreen ? "bare" : ""} ${fullscreen ? "alone" : ""} ${mac}`}
         style={unlocked ? undefined : { display: "none" }}
       >
         {!settings.sidebarHidden && (
@@ -193,6 +196,7 @@ export function App() {
           </div>
         </main>
       </div>
+      {unlocked && <FullScreen />}
       <Transfers />
       <Toasts />
       <MenuHost />

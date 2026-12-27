@@ -3,9 +3,10 @@ import { scancode, shortcut } from "./keys";
 import { dividers, join, type Layout, opposite, rects, resize, sideAt, split, viewsIn, without } from "./layout";
 import { inheritedFrom, newNode } from "./model";
 import { parseQuick } from "./quick";
+import { choose, isTrusted, searchable, useSecrets } from "./secrets";
 import { sudoAsks, Typed } from "./sudo";
 import { orderAt, pathOf, visibleRows } from "./tree";
-import type { Doc, Node } from "./types";
+import type { Doc, Node, Provider } from "./types";
 import { named } from "./wanted";
 
 const node = (id: string, parent: string | null, more: Partial<Node> = {}): Node => ({
@@ -21,6 +22,23 @@ const nodes = [
   node("db", "rack", { host: "10.0.0.6", order: 1 }),
   node("lost", "gone", { order: 9 }),
 ];
+
+describe("what is typed", () => {
+  test("goes to a server from a shared vault only after someone turned to it, and to no other address", () => {
+    const shared = { id: "p", share: "team", updatedAt: 1 } as Provider;
+    const trusted = (p: Provider) => isTrusted(p, useSecrets.getState().chosen);
+    expect(trusted({ ...shared, share: null })).toBe(true);
+    expect(trusted(shared)).toBe(false);
+    choose(shared);
+    expect(trusted(shared)).toBe(true);
+    expect(trusted({ ...shared, updatedAt: 2 })).toBe(false);
+  });
+
+  test("stays here when it could be an address with a password", () => {
+    expect(["alice:secret@web01", "ssh://web01", "CORP\\alice", "a"].some(searchable)).toBe(false);
+    expect(searchable("web01")).toBe(true);
+  });
+});
 
 describe("tree", () => {
   test("shows children in order and hides collapsed folders", () => {
@@ -139,6 +157,7 @@ describe("keys", () => {
     expect(shortcut(press({ metaKey: true }), true)).toBe("k");
     expect(shortcut(press({ metaKey: true, shiftKey: true }), true)).toBe("shift+k");
     expect(shortcut(press({ ctrlKey: true }), true)).toBeNull();
+    expect(shortcut({ ...press({ metaKey: true }), code: "Enter" }, true)).toBe("enter");
   });
 });
 

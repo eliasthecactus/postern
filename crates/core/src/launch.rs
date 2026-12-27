@@ -70,6 +70,12 @@ impl Core {
                 Ok(())
             }
             Protocol::Rdp => {
+                // The other program would have to type a password that works once, and we do not give it any.
+                if self.is_proxied(node)? {
+                    return Err(Error::invalid(
+                        "The proxy of Secret Server works in Postern's own tabs only. Turn off the other program for this connection.",
+                    ));
+                }
                 let login = self.resolve_login(node, None).await?.login;
                 let file = std::env::temp_dir().join(format!("postern-{}.rdp", new_id()));
                 write_private(&file, &rdp_file(node, &login))?;

@@ -4,11 +4,13 @@ import { call, errorOf, inApp, listenToEngine } from "./bridge";
 import { join, type Layout, opposite, type Side, split, viewsIn, without } from "./layout";
 import { merge } from "./merge";
 import { newNode, newPlatform, PLATFORMS, PROTOCOLS } from "./model";
+import { openLink } from "./platform";
 import { mayEdit, shareAt } from "./shares";
 import type {
   Doc,
   Invocation,
   Node,
+  Offer,
   PendingPrompt,
   PlatformKind,
   Power,
@@ -102,7 +104,7 @@ type State = {
   question: Question | null;
   section: Section | null;
   editing: Node | null;
-  palette: { side: Side | null } | null;
+  palette: { side: Side | null; query?: string; offer?: Offer } | null;
   selection: string[];
   filter: string;
   broadcast: boolean;
@@ -121,6 +123,8 @@ type State = {
   wanted: Invocation[];
   /** Where something that is being dragged would go. */
   drop: { tab?: string; box?: React.CSSProperties } | null;
+  /** The focused session has the whole screen for itself. */
+  fullscreen: boolean;
 };
 
 export const useStore = create<State>(() => ({
@@ -148,6 +152,7 @@ export const useStore = create<State>(() => ({
   sessionsOf: null,
   wanted: [],
   drop: null,
+  fullscreen: false,
 }));
 
 const { getState: get, setState: set } = useStore;
@@ -418,7 +423,7 @@ export async function open(entry: Node, { view, protocol, side }: OpenOptions = 
   }
   if (node.protocol === "web") {
     if (inApp && node.id) void attempt(() => invoke("open_web", { id: node.id }));
-    else if (node.web.url) window.open(node.web.url, "_blank", "noopener");
+    else if (node.web.url) openLink(/^https?:\/\//i.test(node.web.url) ? node.web.url : `https://${node.web.url}`);
     return;
   }
   if (node.protocol === "app" || (node.protocol === "rdp" && node.rdp.external)) {
@@ -625,7 +630,8 @@ export function moveTab(id: string, before: string | null) {
 /** Terminal input, also to the other panes of the tab while broadcasting. */
 export function broadcastTargets(from: string): string[] {
   const s = get();
-  if (!s.broadcast) return [from];
+  // In full screen, nothing would show that the others get it too.
+  if (!s.broadcast || s.fullscreen) return [from];
   const tab = s.tabs.find((t) => viewsIn(t.layout).includes(from));
   return tab ? viewsIn(tab.layout).filter((id) => s.views[id]?.kind === "terminal") : [from];
 }
@@ -745,7 +751,10 @@ export async function openConsole(node: Node, browser: boolean) {
 }
 
 export async function copyLogin(id: string, field: "username" | "password" | "totp") {
-  const result = await attempt(() => call<{ clearsIn: number }>("node.copy", { id, field }));
+  copied(await attempt(() => call("node.copy", { id, field })), field);
+}
+
+export function copied(result: { clearsIn: number } | undefined, field: "username" | "password" | "totp") {
   if (!result) return;
   const what = { username: "User name", password: "Password", totp: "One-time code" }[field];
   toast(

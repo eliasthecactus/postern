@@ -4,7 +4,7 @@ import { call } from "./bridge";
 import { parseQuick } from "./quick";
 import { attempt, getStore, open, openTemporary, reloadStatus, setStore, toast } from "./store";
 import { pathOf } from "./tree";
-import type { Invocation, Node } from "./types";
+import type { Invocation, Node, Offer } from "./types";
 
 /** Connections with this name, or with this name at the end of their folders: `web01`, `Production/web01`. */
 export function named(nodes: Node[], name: string): Node[] {
@@ -18,7 +18,13 @@ export function named(nodes: Node[], name: string): Node[] {
 
 const running = () => Object.values(getStore().views).some((v) => v.state === "connected" || v.state === "connecting");
 
-async function openWanted({ address, open: name, view }: Invocation) {
+async function openWanted({ address, open: name, view, website }: Invocation) {
+  if (website) {
+    // Any page can open such a link, so all it gets is a question.
+    const offer = await attempt(() => call<Offer>("website.open", { link: website }));
+    if (offer && getStore().status?.unlocked) setStore({ palette: { side: null, offer } });
+    return;
+  }
   const how = { view: view ?? undefined };
   if (address) {
     const node = parseQuick(address, true);

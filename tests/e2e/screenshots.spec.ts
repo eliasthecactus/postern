@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
+import { addServer, secretServer } from "./secretserver";
 import { ben, emptyBen, server, startBen, stopAll } from "./server";
-import { api, connect, expect, litPixels, openApp, row, save, screenText, test } from "./util";
+import { api, connect, expect, litPixels, openApp, PORT, row, save, screenText, test } from "./util";
 
 test.skip(!process.env.POSTERN_SCREENSHOTS, "only for scripts/screenshots.sh");
 // The emulated scale factor does not reach WebGL canvases, so the browser itself runs at double resolution.
@@ -164,6 +165,21 @@ test("first contact with a server", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Trust and connect" })).toBeEnabled();
   await page.waitForTimeout(700);
   await shoot(page, "host-key");
+});
+
+test("secrets of a Secret Server", async ({ page }) => {
+  const vault = await secretServer(PORT + 20);
+  await addServer(PORT + 20);
+  await theme("dark");
+  for (const [order, name] of ["web-01", "web-02", "dc-01"].entries())
+    await save("nodes", { kind: "connection", name, host: host(name), order, favorite: true });
+  await openApp(page);
+  const secret = (name: string) => page.getByRole("tree", { name: "Secrets" }).getByRole("treeitem", { name });
+  for (const name of ["Secret Server", "Customers", "Linux", "Windows"]) await secret(name).click();
+  await secret("web01 root").click({ button: "right", position: { x: 215, y: 12 } });
+  await page.waitForTimeout(300);
+  await shoot(page, "secrets");
+  vault.stop();
 });
 
 test("a shared vault", async ({ page }) => {
