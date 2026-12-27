@@ -31,7 +31,7 @@ Put the vault into a folder that your computers share: a network drive, Syncthin
 - If two computers change different things, both changes survive, as long as the file had time to arrive.
 - If both save at the same moment without a connection, your sync service keeps two files. Open the second one and copy over what is missing.
 
-Several people can use one vault like this too. Everyone then has the same password and the same rights.
+This is for the computers of one person. For several people there are [shared vaults](/share/), where everyone has a password, a role and logins of their own.
 
 ## Format
 

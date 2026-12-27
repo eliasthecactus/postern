@@ -50,4 +50,4 @@ A login can hold the seed of a one-time code (TOTP). Postern then answers when a
 
 ## Who can see a password?
 
-You can, with the eye next to a stored one. Anyone who can use a password can find out what it is. To let people connect without that, use a PAM system that changes the password after every use.
+You can, with the eye next to a stored one. Anyone who can use a password can find out what it is. To let people connect without that, use a PAM system that changes the password after every use. In a [shared vault](/share/) the same is true for everyone in it.

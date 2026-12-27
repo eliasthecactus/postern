@@ -38,6 +38,14 @@ Puts the vault's key into the keychain of your system. It is convenient, and it 
 
 Questions that come from a server are marked as such.
 
+## Shared vaults
+
+Entries that you [share](/share/) are encrypted before they leave your computer. The server passes them on and can neither read them nor let anyone in, because every app checks an owner's signature for that. It does see the names of members and when something changes. [What the server can see](/share/server#what-the-server-can-see), and [how it works](/develop/sharing).
+
+- **Everyone in a shared vault can find out its passwords**, whatever their role. Personal logins and PAM accounts stay personal.
+- **Someone who is removed** gets nothing new. What they knew, they still know, so change those passwords.
+- **Someone who may edit** can change where a shared connection leads. They cannot reach your own logins, and no program starts without your consent.
+
 ## Updates
 
 An update has to be signed with a key that is not part of the download, or the app refuses it. All files are built on GitHub from the public source, with a [statement you can check](/guide/install#check-a-download).
@@ -54,7 +62,7 @@ Postern cannot protect you from:
 
 ## Privacy
 
-Postern sends no statistics and has no account. The only request it makes by itself asks GitHub for the newest version, and you can turn that off.
+Postern sends no statistics and has no account. The only request it makes by itself asks GitHub for the newest version, and you can turn that off. If you use a shared vault, it also talks to the server that you or your team chose.
 
 ## Reviews
 

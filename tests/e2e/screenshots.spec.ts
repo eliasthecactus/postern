@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { ben, emptyBen, server, startBen, stopAll } from "./server";
 import { api, connect, expect, litPixels, openApp, row, save, screenText, test } from "./util";
 
 test.skip(!process.env.POSTERN_SCREENSHOTS, "only for scripts/screenshots.sh");
@@ -8,6 +9,8 @@ test.use({
 
   launchOptions: { args: ["--force-device-scale-factor=2", "--window-size=1280,800"] },
 });
+
+test.afterAll(stopAll);
 
 const host = (name: string) => `${name}.example.com`;
 
@@ -161,4 +164,30 @@ test("first contact with a server", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Trust and connect" })).toBeEnabled();
   await page.waitForTimeout(700);
   await shoot(page, "host-key");
+});
+
+test("a shared vault", async ({ page }) => {
+  await startBen();
+  await emptyBen();
+  const key = await server(7443, "--plain");
+  await demo();
+  await theme("dark");
+  const node = (await api("vault.snapshot")).nodes.find((n: { name: string }) => n.name === "Example AG");
+  const id = await api("share.create", { server: "http://localhost:7443", key, name: "Example AG", me: "Olga" });
+  await api("share.fill", { id, folder: node.id, logins: false });
+  const invite = { id, uses: 1, days: 7 };
+  for (const [name, role] of [
+    ["Ben", "editor"],
+    ["Cleo", "viewer"],
+    ["Dan", "viewer"],
+  ]) {
+    const code = await api("share.invite", { ...invite, role, approval: name === "Dan" });
+    await ben("share.join", { code, me: name });
+    if (name !== "Dan") await emptyBen();
+  }
+  await openApp(page);
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  await page.getByRole("button", { name: "Shared vaults" }).click();
+  await expect(page.getByRole("button", { name: "Let in" })).toBeVisible();
+  await shoot(page, "shares");
 });

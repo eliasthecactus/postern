@@ -19,7 +19,7 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 
    `--follow-tags` pushes annotated tags only. For a plain one, run `git push origin v1.2.3`.
 
-The workflow does the rest: it runs all tests, builds for every platform into a draft, checks that the update file is complete, adds checksums, and publishes. If anything fails, nobody sees the draft.
+The workflow does the rest: it runs all tests, builds for every platform into a draft, checks that the update file is complete, adds checksums, and publishes. If anything fails, nobody sees the draft. The container image of the server follows at the end, with the same programs that are in the release.
 
 A version like `1.2.3-beta.1` becomes a pre-release, which the app does not offer as an update.
 

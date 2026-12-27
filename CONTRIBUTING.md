@@ -16,6 +16,8 @@ npm run tauri dev
 | Folder | What it is |
 |---|---|
 | `crates/core` | The engine: vault, protocols, PAM connectors, importers. It knows nothing about the interface. |
+| `crates/share` | Keys, invites and the list of members of shared vaults, used by app and server. |
+| `crates/server` | `postern-server`, which passes changes of shared vaults on. |
 | `src-tauri` | The desktop app around it: windows, menus, updates. |
 | `src` | The interface, in React and TypeScript. |
 | `crates/devbridge` | Lets a normal browser use the engine during development and in tests. Never part of a release. |

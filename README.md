@@ -27,6 +27,7 @@ Free and open source, for Linux, Windows and macOS.
 - **Connects to nearly everything**: SSH, SFTP, RDP, VNC, Telnet, serial ports, web pages, local shells and external programs, in tabs and splits.
 - **Shows what is there**: the machines of Proxmox VE, vCenter and ESXi with their power switches, and the connections of Apache Guacamole.
 - **Gets logins from where they belong**: Delinea Secret Server and Platform, CyberArk, HashiCorp Vault, OpenBao, 1Password and Bitwarden. Fetched when you connect, handed back when you are done, never written down.
+- **Works for a team**: a [shared vault](https://eliasthecactus.github.io/postern/share/) keeps everyone's connections the same. With invites, approval and roles, over a small server of your own that cannot read any of it.
 - **Goes the long way round**: jump hosts behind jump hosts, SOCKS and HTTP proxies, tunnels, RD Gateway. For RDP and VNC too.
 - **Saves you typing**: a login or a jump host on a folder applies to everything in it. One-time codes answer themselves.
 - **Reads your old files**: mRemoteNG, Royal TS and TSX, Remote Desktop Manager, PuTTY, OpenSSH, `.rdp` and CSV.
@@ -38,7 +39,7 @@ Free and open source, for Linux, Windows and macOS.
     <td><img src="docs/public/screens/pam-login.webp" alt="Choosing a login from Secret Server for a whole folder"></td>
   </tr>
   <tr>
-    <td><img src="docs/public/screens/files.webp" alt="Files on a server"></td>
+    <td><img src="docs/public/screens/shares.webp" alt="A shared vault with its members and an open request"></td>
     <td><img src="docs/public/screens/host-key.webp" alt="The question before the first connection to a server"></td>
   </tr>
 </table>
@@ -50,6 +51,7 @@ Free and open source, for Linux, Windows and macOS.
 | **Windows** 10, 11 | `…_x64-setup.exe` |
 | **macOS** 11 or newer | `…_aarch64.dmg` for Apple silicon, `…_x64.dmg` for Intel |
 | **Linux** | `.deb`, `.rpm` or `.AppImage`, for x64 and ARM64 |
+| **Server** for shared vaults | `ghcr.io/eliasthecactus/postern-server`, or `postern-server-…` for Linux and Windows. [How to run it](https://eliasthecactus.github.io/postern/share/server) |
 
 All of them are on the [release page](https://github.com/eliasthecactus/postern/releases/latest).
 
@@ -57,7 +59,7 @@ Windows and macOS warn at the first start, because the builds carry no paid cert
 
 ## Security
 
-The vault is always encrypted (Argon2id, XChaCha20-Poly1305). Servers have to show the same key as last time. Passwords stay in the Rust engine, and the interface learns only that there is one. Nothing about you is sent anywhere.
+The vault is always encrypted (Argon2id, XChaCha20-Poly1305). Servers have to show the same key as last time. Passwords stay in the Rust engine, and the interface learns only that there is one. What you share is encrypted before it leaves your computer. Nothing about you is sent anywhere.
 
 [How it works, and where it ends](https://eliasthecactus.github.io/postern/security). Found a hole? Please [report it privately](https://github.com/eliasthecactus/postern/security/advisories/new).
 

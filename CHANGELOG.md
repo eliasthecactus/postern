@@ -4,6 +4,12 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 
 ## [Unreleased]
 
+### Shared vaults
+- Share a folder with others: what one adds, changes or removes reaches everyone, and it keeps working offline
+- Invites that work at once or only after your approval, with three roles: can use, can edit, owner
+- A login of your own on shared connections, and shared PAM systems where everyone signs in as themselves
+- `postern-server`, a small server to run yourself, which stores only encrypted data
+
 ### Platforms
 - Apache Guacamole: a folder shows the connections of your account and opens them in tabs
 - Proxmox VE: machines, containers and nodes with their consoles and power switches, with a login, one-time codes or an API token

@@ -32,6 +32,16 @@ xattr -d com.apple.quarantine /Applications/Postern.app
 
 **I forgot the master password.** There is no way back into the vault. If you used **Unlock with this device**, open it that way and make an [export](/guide/import#export), then create a new vault from it.
 
+## Shared vaults
+
+**Offline.** The server cannot be reached. Everything works as before, and changes are sent later. Under **Settings › Shared vaults**, **Connect again** tries it right now and shows what is wrong.
+
+**The server lost the latest changes to the member list.** It was restored from an older backup. As soon as an owner is connected, their app brings back what is missing.
+
+**There is no Postern server at this address.** Behind a reverse proxy, write the address with `https://`, because without it port 7443 is used. The proxy also has to pass on [WebSocket connections](/share/server#certificates).
+
+**The clock is wrong.** Invites have an end, so the clocks of the server and of your computer may differ by 10 minutes at most.
+
 ## Report a problem
 
 [Open an issue](https://github.com/eliasthecactus/postern/issues/new/choose), without real host names and passwords. With these, Postern writes down more about what it does:

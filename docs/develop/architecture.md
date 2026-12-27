@@ -12,7 +12,11 @@ crates/core/         the engine
    ├── session/      ssh, sftp, rdp, vnc, telnet, serial, pty
    ├── pam/          delinea, cyberark, hashicorp, op and bw
    ├── import/       other tools' files
+   ├── platform/     guacamole, proxmox, vsphere
+   ├── share/        shared vaults: merging, rules, the connection to the server
    └── net/          tcp, proxies, tls
+crates/share/        keys, invites and the signed list of members, for app and server
+crates/server/       postern-server
 crates/devbridge/    the engine behind a WebSocket, for tests
 ```
 
@@ -40,7 +44,8 @@ For VNC, the engine signs in to the server and then tells noVNC that no login is
 | | What it covers |
 |---|---|
 | `cargo test` | The engine alone, simulated PAM systems, and attacks that must fail |
-| `scripts/testbed.sh` | A container with real servers: OpenSSH, xrdp, FreeRDP, TigerVNC, Telnet, proxies, OpenBao |
+| `scripts/testbed.sh` | Containers with real servers: OpenSSH, xrdp, FreeRDP, TigerVNC, Telnet, proxies, OpenBao, Guacamole, VMware's vCenter simulator, and a stand-in for Proxmox |
+| `scripts/server-check.sh` | The server as a system service and as a container |
 | `npm run test:e2e` | The real interface with the real engine, in a browser |
 | `tests/smoke` | The finished app on Linux, Windows and macOS |
 

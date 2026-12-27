@@ -246,8 +246,11 @@ export async function start() {
 }
 
 async function loadShares() {
+  const before = get().shares;
   const states = await call<ShareState[]>("share.states").catch(() => []);
-  set({ shares: Object.fromEntries(states.map((s) => [s.id, s])) });
+  // What an event brought while the answer was on its way is newer than the answer.
+  const heard = Object.entries(get().shares).filter(([id, s]) => s !== before[id]);
+  set({ shares: { ...Object.fromEntries(states.map((s) => [s.id, s])), ...Object.fromEntries(heard) } });
 }
 
 export const shareName = (id: string) =>

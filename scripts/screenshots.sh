@@ -13,6 +13,6 @@ docker run -d --rm -h web-01 --name "$name" "${hosts[@]}" -p 127.0.0.1:11080:108
 until docker logs "$name" 2>&1 | grep -qx ready; do sleep 0.5; done
 POSTERN_SCREENSHOTS=1 npx playwright test screenshots "$@"
 mkdir -p docs/public/screens
-for name in main-dark main-light rdp-dark rdp-light files start palette pam-login import providers security host-key; do
+for name in main-dark main-light rdp-dark rdp-light files start palette pam-login import providers security host-key shares; do
   if [ -f "target/shots/$name.png" ]; then cwebp -quiet -q 88 "target/shots/$name.png" -o "docs/public/screens/$name.webp"; fi
 done

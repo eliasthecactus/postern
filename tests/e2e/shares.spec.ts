@@ -1,47 +1,9 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { api, connection, expect, login, openApp, PASSWORD, row, save, test } from "./util";
+import { ben, emptyBen, server, startBen, stopAll } from "./server";
+import { api, connection, expect, login, openApp, row, save, test } from "./util";
 
-// Ben has an engine of his own. The page belongs to the other person.
-const BEN = "http://127.0.0.1:14311";
-const ben = <T = any>(method: string, params: object = {}) => api<T>(method, params, BEN);
-const started: ChildProcess[] = [];
-
-function run(program: string, args: string[], env: object, ready: RegExp): Promise<string> {
-  const child = spawn(`target/debug/${program}`, args, { env: { ...process.env, ...env } });
-  started.push(child);
-  return new Promise((resolve, reject) => {
-    let text = "";
-    child.stdout.on("data", (data) => {
-      text += data;
-      if (ready.test(text)) resolve(text);
-    });
-    child.stderr.on("data", (data) => {
-      text += data;
-    });
-    child.on("exit", () => reject(new Error(`${program} ended: ${text}`)));
-  });
-}
-
-async function server(port: number, ...more: string[]): Promise<string> {
-  const data = mkdtempSync("target/e2e/server-");
-  const args = ["--data", data, "--listen", `127.0.0.1:${port}`, ...more];
-  const text = await run("postern-server", args, {}, /Certificate|Without TLS/);
-  return /vaults: (\S+)/.exec(text)?.[1] ?? "";
-}
-
-test.beforeAll(async () => {
-  const env = { POSTERN_DIR: mkdtempSync("target/e2e/ben-"), POSTERN_PORT: "14311" };
-  await run("postern-devbridge", [], env, /bridge on/);
-});
-test.beforeEach(async () => {
-  await ben("vault.lock");
-  const path = `${process.cwd()}/target/e2e/ben-${Date.now()}.postern`;
-  await ben("vault.create", { path, name: "Ben", password: PASSWORD });
-});
-test.afterAll(() => {
-  for (const child of started) child.kill();
-});
+test.beforeAll(startBen);
+test.beforeEach(emptyBen);
+test.afterAll(stopAll);
 
 const names = async () => (await ben("vault.snapshot")).nodes.map((n: { name: string }) => n.name).sort();
 
