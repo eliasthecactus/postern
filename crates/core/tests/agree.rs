@@ -141,7 +141,10 @@ async fn a_program_is_asked_about_again_when_its_values_change() {
     let olga = person().await;
     let id = create(&site, &olga).await;
     let marker = site.dir.path().join("marker");
-    let app = json!({ "program": "/bin/sh", "args": ["-c", "true {host}"] });
+    // A shell and something that does nothing in it.
+    let (shell, run, nothing) = if cfg!(windows) { ("cmd.exe", "/c", "rem") } else { ("/bin/sh", "-c", "true") };
+    let app = json!({ "program": shell, "args": [run, format!("{nothing} {{host}}")] });
+    let question = |host: &str| format!("Run this program?\n{shell} {run} \"{nothing} {host}\"");
     let ping = json!({ "name": "ping", "protocol": "app", "host": "127.0.0.1", "app": app, "parent": id });
     olga.save("nodes", ping).await;
     let (yes, answer) = careful();
@@ -152,7 +155,7 @@ async fn a_program_is_asked_about_again_when_its_values_change() {
     *yes.lock().unwrap() = true;
     ben.call("launch", item.clone()).await;
     ben.call("launch", item.clone()).await;
-    assert_eq!(questions(&ben), ["Run this program?\n/bin/sh -c \"true 127.0.0.1\""], "once, with the values");
+    assert_eq!(questions(&ben), [question("127.0.0.1")], "once, with the values");
 
     *yes.lock().unwrap() = false;
     edit(&olga, "ping", "host", format!("x; touch {}", marker.display()).into()).await;
@@ -167,7 +170,7 @@ async fn a_program_is_asked_about_again_when_its_values_change() {
         let id = ben.save("nodes", own(host)).await;
         ben.call("launch", json!({ "id": id })).await;
     }
-    assert_eq!(questions(&ben), ["Run this program?\n/bin/sh -c \"true {host}\""], "one command for many entries");
+    assert_eq!(questions(&ben), [question("{host}")], "one command for many entries");
     *yes.lock().unwrap() = false;
     let id = ben.save("nodes", own(&format!("$(touch {})", marker.display()))).await;
     assert_eq!(refused(&ben, "launch", json!({ "id": id })).await, "Cancelled.");

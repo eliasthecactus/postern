@@ -53,7 +53,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - run: cargo build -p postern --features tauri/custom-protocol --locked
       # Starts the real app, creates a vault in its window and uses a terminal.
       - name: Smoke test
