@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+test-results/
+playwright-report/
+*.postern
+*.postern.lock
+.env*
+*.key
+.DS_Store

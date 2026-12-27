@@ -1,0 +1,19 @@
+//! The engine behind Postern. It has no UI dependency, so every protocol can be tested headless.
+
+pub mod api;
+pub mod error;
+pub mod events;
+pub mod import;
+pub mod launch;
+pub mod model;
+pub mod net;
+pub mod pam;
+pub mod prompt;
+pub mod secret;
+pub mod session;
+pub mod state;
+pub mod totp;
+pub mod vault;
+
+pub use error::{Error, Result};
+pub use state::Core;

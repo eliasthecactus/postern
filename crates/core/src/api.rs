@@ -1,0 +1,429 @@
+//! The one entry point the UI calls: a method name and JSON parameters.
+
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+
+use futures_util::{StreamExt, stream};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, ssh_key::LineEnding};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::{
+    error::{Error, Result},
+    import,
+    model::*,
+    net,
+    secret::{self, Secret},
+    session::{Input, forward, serial, sftp},
+    state::Core,
+    totp::Totp,
+};
+
+struct Params(Value);
+
+impl Params {
+    fn get<T: DeserializeOwned>(&self, key: &str) -> Result<T> {
+        serde_json::from_value(self.0[key].clone())
+            .map_err(|_| Error::Invalid(format!("The parameter {key:?} is missing or malformed.")))
+    }
+    fn text(&self, key: &str) -> Result<String> {
+        self.get(key)
+    }
+}
+
+impl Core {
+    pub async fn call(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
+        let p = Params(params);
+        let done = Ok(Value::Null);
+        match method {
+            "prompt.reply" => {
+                self.prompter.reply(&p.text("id")?, p.get("answer")?);
+                done
+            }
+            "session.close" => {
+                self.close_session(&p.text("id")?);
+                done
+            }
+            "session.resize" => {
+                let input = Input::Resize { cols: p.get("cols")?, rows: p.get("rows")? };
+                self.session(&p.text("id")?)?.send(input).await?;
+                done
+            }
+            "session.ack" => {
+                if let Ok(session) = self.session(&p.text("id")?) {
+                    session.flow.ack(p.get("bytes")?);
+                }
+                done
+            }
+            "session.input" => {
+                self.require_unlocked()?;
+                self.session(&p.text("id")?)?.send(Input::Json(p.0["events"].clone())).await?;
+                done
+            }
+            "forward.start" => {
+                let session = self.session(&p.text("id")?)?;
+                forward::start(self, &session, &p.get::<Forward>("forward")?).await;
+                done
+            }
+            "launch" => {
+                let node = self.node(&p.text("id")?)?;
+                self.launch(&node).await?;
+                done
+            }
+            "provider.test" => {
+                Ok(self.pam_client(&p.text("id")?)?.test(&self.prompter).await?.into())
+            }
+            "provider.search" => {
+                let client = self.pam_client(&p.text("id")?)?;
+                Ok(json!(client.search(&p.text("query")?, &self.prompter).await?))
+            }
+            "net.probe" => self.probe(p.get("ids")?).await,
+            "net.wake" => {
+                net::wake_on_lan(&self.node(&p.text("id")?)?.mac).await?;
+                done
+            }
+            "key.install" => self.install_key(&p.text("sessionId")?, &p.text("credentialId")?).await,
+            method if method.starts_with("sftp.") => self.sftp_call(method, &p).await,
+            _ => {
+                // Key derivation, disk writes and the keychain block, so they leave the async threads.
+                let (core, method) = (self.clone(), method.to_owned());
+                tokio::task::spawn_blocking(move || core.call_blocking(&method, &p))
+                    .await
+                    .map_err(|e| Error::Internal(e.to_string()))?
+            }
+        }
+    }
+
+    fn require_unlocked(&self) -> Result<()> {
+        if self.is_unlocked() { Ok(()) } else { Err(Error::Locked) }
+    }
+
+    fn call_blocking(self: &Arc<Self>, method: &str, p: &Params) -> Result<Value> {
+        let done = Ok(Value::Null);
+        match method {
+            "app.status" => Ok(self.status()),
+            "app.activity" => {
+                self.touch();
+                done
+            }
+            "settings.get" => Ok(serde_json::to_value(self.settings())?),
+            "settings.set" => {
+                let patch: serde_json::Map<String, Value> = p.get("patch")?;
+                // The rest of the settings is managed by the engine and not open to the UI.
+                let open = ["autoLockMinutes", "clipboardClearSeconds", "logDir", "ui"];
+                let mut current = serde_json::to_value(self.settings())?;
+                for (key, value) in patch.into_iter().filter(|(k, _)| open.contains(&k.as_str())) {
+                    current[key] = value;
+                }
+                let next = serde_json::from_value(current)?;
+                Ok(serde_json::to_value(self.update_settings(|s| *s = next)?)?)
+            }
+
+            "vault.create" => {
+                let password = Secret::new(p.text("password")?);
+                self.create_vault(p.get("path")?, &p.text("name")?, password.expose())?;
+                done
+            }
+            "vault.unlock" => {
+                self.unlock(Secret::new(p.text("password")?).expose())?;
+                done
+            }
+            "vault.unlockDevice" => {
+                self.unlock_with_device()?;
+                done
+            }
+            "vault.lock" => {
+                self.lock();
+                done
+            }
+            "vault.select" => {
+                self.select_vault(p.get("path")?)?;
+                done
+            }
+            "vault.changePassword" => {
+                let (current, new) = (Secret::new(p.text("current")?), Secret::new(p.text("new")?));
+                self.change_password(current.expose(), new.expose())?;
+                done
+            }
+            "vault.deviceUnlock" => {
+                self.set_device_unlock(p.get("enabled")?)?;
+                done
+            }
+            "vault.snapshot" => self.snapshot(),
+            "vault.info" => self.with_vault(|v| Ok(json!({ "path": v.path(), "backups": v.backup_dir() }))),
+
+            "item.save" => self.save_item(&p.text("collection")?, p.get("item")?),
+            "item.delete" => {
+                self.delete_items(&p.text("collection")?, &p.get::<Vec<String>>("ids")?)?;
+                done
+            }
+            "node.move" => {
+                self.move_nodes(&p.get::<Vec<String>>("ids")?, p.get("parent")?, p.get("order")?)?;
+                done
+            }
+            "node.duplicate" => self.duplicate(&p.text("id")?),
+            "history.clear" => {
+                self.mutate(|doc| { doc.history.clear(); Ok(()) })?;
+                done
+            }
+
+            "secret.reveal" => Ok(self.secret_at(p)?.expose().into()),
+            "secret.copy" => Ok(json!({ "clearsIn": self.copy_secret(&self.secret_at(p)?)? })),
+            "secret.totp" => {
+                let totp = Totp::parse(self.secret_at(p)?.expose())?;
+                Ok(json!({ "code": totp.now(), "secondsLeft": totp.seconds_left() }))
+            }
+            "key.generate" => self.generate_key(&p.text("name")?, &p.text("username")?, &p.text("algorithm")?),
+            "key.public" => Ok(self.public_key(&p.text("credentialId")?)?.into()),
+            "serial.ports" => serial::ports(),
+
+            "import.read" => {
+                let path: PathBuf = p.get("path")?;
+                let password: Option<String> = p.get("password")?;
+                let imported = import::read_file(&path, password.as_deref())?;
+                let (token, preview) = (new_id(), imported.preview());
+                let mut pending = self.imports.lock().unwrap();
+                pending.clear();
+                pending.insert(token.clone(), imported);
+                Ok(json!({ "token": token, "preview": preview }))
+            }
+            "import.apply" => {
+                let imported = self.imports.lock().unwrap().remove(&p.text("token")?);
+                let imported = imported.ok_or_else(|| Error::NotFound("The import".into()))?;
+                let parent: Option<String> = p.get("parent")?;
+                Ok(self.mutate(|doc| Ok(imported.apply(doc, parent)))?.into())
+            }
+            "export.write" => {
+                let (path, password): (PathBuf, Option<String>) = (p.get("path")?, p.get("password")?);
+                let data = self.read(|doc| import::export(doc, password.as_deref()))?;
+                crate::vault::write_atomic(&path, &data)?;
+                done
+            }
+            _ => Err(Error::Invalid(format!("Unknown method {method:?}."))),
+        }
+    }
+
+    // Stored items
+
+    fn save_item(&self, collection: &str, mut item: Value) -> Result<Value> {
+        if item["id"].as_str().is_none_or(str::is_empty) {
+            item["id"] = new_id().into();
+        }
+        item["updatedAt"] = now().into();
+        let id = item["id"].as_str().unwrap().to_owned();
+        self.mutate(|doc| {
+            macro_rules! put {
+                ($list:expr) => {{
+                    let position = $list.iter().position(|x| x.id == id);
+                    let stored = position.map(|i| serde_json::to_value(&$list[i])).transpose()?;
+                    secret::restore(&mut item, stored.as_ref());
+                    let mut next = serde_json::from_value(item)?;
+                    // Two saves within one second must still look different to the connection cache.
+                    if let Some(i) = position {
+                        bump(&mut next, $list[i].updated_at);
+                        $list[i] = next;
+                    } else {
+                        $list.push(next);
+                    }
+                }};
+            }
+            trait Stamped {
+                fn stamp(&mut self) -> &mut i64;
+            }
+            macro_rules! stamped { ($($t:ty)*) => { $(impl Stamped for $t { fn stamp(&mut self) -> &mut i64 { &mut self.updated_at } })* } }
+            stamped!(Node Credential Provider Snippet);
+            fn bump(item: &mut impl Stamped, before: i64) {
+                let stamp = item.stamp();
+                *stamp = (*stamp).max(before + 1);
+            }
+            match collection {
+                "nodes" => {
+                    check_parent(doc, &id, item["parent"].as_str())?;
+                    put!(doc.nodes);
+                }
+                "credentials" => put!(doc.credentials),
+                "providers" => put!(doc.providers),
+                "snippets" => put!(doc.snippets),
+                _ => return Err(Error::invalid("Unknown collection.")),
+            }
+            Ok(())
+        })?;
+        Ok(id.into())
+    }
+
+    fn delete_items(&self, collection: &str, ids: &[String]) -> Result<()> {
+        self.mutate(|doc| {
+            let mut gone: HashSet<String> = ids.iter().cloned().collect();
+            match collection {
+                "nodes" => {
+                    // Folders take their contents with them.
+                    loop {
+                        let before = gone.len();
+                        for node in &doc.nodes {
+                            if node.parent.as_ref().is_some_and(|p| gone.contains(p)) {
+                                gone.insert(node.id.clone());
+                            }
+                        }
+                        if gone.len() == before {
+                            break;
+                        }
+                    }
+                    doc.nodes.retain(|x| !gone.contains(&x.id));
+                }
+                "credentials" => doc.credentials.retain(|x| !gone.contains(&x.id)),
+                "providers" => doc.providers.retain(|x| !gone.contains(&x.id)),
+                "snippets" => doc.snippets.retain(|x| !gone.contains(&x.id)),
+                "knownHosts" => doc.known_hosts.retain(|x| !gone.contains(&x.id)),
+                _ => return Err(Error::invalid("Unknown collection.")),
+            }
+            Ok(())
+        })
+    }
+
+    fn move_nodes(&self, ids: &[String], parent: Option<String>, order: f64) -> Result<()> {
+        self.mutate(|doc| {
+            for (index, id) in ids.iter().enumerate() {
+                check_parent(doc, id, parent.as_deref())?;
+                let node = doc.nodes.iter_mut().find(|n| &n.id == id);
+                let node = node.ok_or_else(|| Error::NotFound("This connection".into()))?;
+                node.parent.clone_from(&parent);
+                node.order = order + index as f64 * 1e-6;
+            }
+            Ok(())
+        })
+    }
+
+    fn duplicate(&self, id: &str) -> Result<Value> {
+        let copy = Node { id: new_id(), updated_at: now(), ..self.node(id)? };
+        let copy = Node { name: format!("{} copy", copy.name), order: copy.order + 1e-5, favorite: false, ..copy };
+        let new = copy.id.clone();
+        self.mutate(|doc| { doc.nodes.push(copy); Ok(()) })?;
+        Ok(new.into())
+    }
+
+    // Secrets
+
+    fn secret_at(&self, p: &Params) -> Result<Secret> {
+        let (collection, id, path) = (p.text("collection")?, p.text("id")?, p.text("path")?);
+        self.read(|doc| {
+            let item = match collection.as_str() {
+                "nodes" => doc.nodes.iter().find(|x| x.id == id).map(serde_json::to_value),
+                "credentials" => doc.credentials.iter().find(|x| x.id == id).map(serde_json::to_value),
+                "providers" => doc.providers.iter().find(|x| x.id == id).map(serde_json::to_value),
+                _ => None,
+            };
+            let item = item.transpose()?.ok_or_else(|| Error::NotFound("This item".into()))?;
+            let value = path.split('.').fold(&item, |v, key| &v[key]);
+            let secret = value[secret::MARKER].as_str().filter(|s| !s.is_empty());
+            secret.map(Secret::from).ok_or_else(|| Error::NotFound("A stored secret".into()))
+        })
+    }
+
+    // SSH keys
+
+    fn generate_key(&self, name: &str, username: &str, algorithm: &str) -> Result<Value> {
+        let algorithm = match algorithm {
+            "rsa" => Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
+            _ => Algorithm::Ed25519,
+        };
+        let failed = |e: russh::keys::ssh_key::Error| Error::Internal(format!("The key could not be created: {e}"));
+        let mut key = PrivateKey::random(&mut russh::keys::key::safe_rng(), algorithm).map_err(failed)?;
+        key.set_comment(name);
+        let login = Login {
+            username: username.to_owned(),
+            private_key: Secret::new(key.to_openssh(LineEnding::LF).map_err(failed)?.as_str()),
+            ..Login::default()
+        };
+        let credential = Credential {
+            id: new_id(),
+            name: name.to_owned(),
+            source: CredentialSource::Login { login },
+            updated_at: now(),
+            ..Credential::default()
+        };
+        let id = credential.id.clone();
+        self.mutate(|doc| { doc.credentials.push(credential); Ok(()) })?;
+        Ok(json!({ "id": id, "publicKey": key.public_key().to_openssh().map_err(failed)? }))
+    }
+
+    fn public_key(&self, credential: &str) -> Result<String> {
+        let CredentialSource::Login { login } = self.credential_login(credential)? else {
+            return Err(Error::invalid("This credential lives in an external vault."));
+        };
+        let text = login.private_key.some().ok_or_else(|| Error::NotFound("A private key".into()))?;
+        let key = russh::keys::decode_secret_key(text, login.passphrase.some())
+            .map_err(|e| Error::Auth(format!("The private key could not be read: {e}")))?;
+        key.public_key().to_openssh().map_err(|e| Error::Internal(e.to_string()))
+    }
+
+    /// `ssh-copy-id` over a session that is already signed in.
+    async fn install_key(&self, session: &str, credential: &str) -> Result<Value> {
+        let public = self.public_key(credential)?;
+        let session = self.session(session)?;
+        let conn = session.ssh.get().ok_or_else(|| Error::Protocol("The session is not connected yet.".into()))?;
+        let mut channel = conn.open_channel().await?;
+        // The key travels on standard input, so nothing in it is ever parsed by the remote shell.
+        channel.exec(true, "umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys").await?;
+        channel.data_bytes(format!("{}\n", public.trim()).into_bytes()).await?;
+        channel.eof().await?;
+        let mut status = None;
+        while let Some(message) = channel.wait().await {
+            if let russh::ChannelMsg::ExitStatus { exit_status } = message {
+                status = Some(exit_status);
+            }
+        }
+        match status {
+            Some(0) => Ok(public.into()),
+            _ => Err(Error::Protocol("The server did not accept the key file.".into())),
+        }
+    }
+
+    async fn probe(self: &Arc<Self>, ids: Vec<String>) -> Result<Value> {
+        let mut targets = Vec::new();
+        for id in ids {
+            let node = self.node(&id)?;
+            // Hosts behind a jump host cannot be judged from here.
+            let direct = matches!(self.effective_via(&node)?, Via::Direct | Via::Inherit);
+            if direct && !node.host.is_empty() && node.port_or_default() > 0 {
+                targets.push((id, node.host.clone(), node.port_or_default()));
+            }
+        }
+        let probes = targets.into_iter().map(|(id, host, port)| async move {
+            json!({ "id": id, "ms": net::probe(&host, port).await })
+        });
+        Ok(stream::iter(probes).buffer_unordered(32).collect::<Vec<_>>().await.into())
+    }
+
+    async fn sftp_call(self: &Arc<Self>, method: &str, p: &Params) -> Result<Value> {
+        self.require_unlocked()?;
+        let session = self.session(&p.text("id")?)?;
+        let done = Ok(Value::Null);
+        match method {
+            "sftp.list" => sftp::list(&session, &p.text("path")?).await,
+            "sftp.mkdir" => sftp::make_dir(&session, &p.text("path")?).await.and(done),
+            "sftp.rename" => sftp::rename(&session, &p.text("from")?, &p.text("to")?).await.and(done),
+            "sftp.chmod" => sftp::set_mode(&session, &p.text("path")?, p.get("mode")?).await.and(done),
+            "sftp.remove" => sftp::remove(&session, &p.get::<Vec<String>>("paths")?).await.and(done),
+            "sftp.read" => sftp::read_text(&session, &p.text("path")?).await,
+            "sftp.write" => sftp::write_text(&session, &p.text("path")?, &p.text("text")?, p.get("modified")?).await,
+            "sftp.upload" | "sftp.download" => {
+                let upload = method == "sftp.upload";
+                Ok(sftp::transfer(self, session, upload, p.get("sources")?, p.text("target")?).into())
+            }
+            _ => Err(Error::Invalid(format!("Unknown method {method:?}."))),
+        }
+    }
+}
+
+fn check_parent(doc: &Document, id: &str, parent: Option<&str>) -> Result<()> {
+    let mut next = parent;
+    let mut steps = 0;
+    while let Some(current) = next {
+        if current == id || steps > doc.nodes.len() {
+            return Err(Error::invalid("A folder cannot be moved into itself."));
+        }
+        steps += 1;
+        let folder = doc.nodes.iter().find(|n| n.id == current && n.kind == NodeKind::Folder);
+        next = folder.ok_or_else(|| Error::NotFound("The target folder".into()))?.parent.as_deref();
+    }
+    Ok(())
+}

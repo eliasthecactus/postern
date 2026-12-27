@@ -1,0 +1,146 @@
+//! Connections that open outside a tab: external programs and the system's own RDP client.
+
+use std::{path::Path, process::Stdio, sync::Arc};
+
+use sha2::{Digest, Sha256};
+
+use crate::{
+    error::{Error, Result},
+    model::*,
+    prompt::Prompt,
+    state::{Core, find_program},
+};
+
+impl Core {
+    /// Asks once before a program named in the vault runs. Vaults can be shared or imported, so
+    /// opening a connection must not be a way to run something unseen.
+    pub async fn confirm_program(&self, program: &str, args: &[String], session: Option<&str>) -> Result<()> {
+        let command = std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>();
+        let digest = Sha256::digest(serde_json::to_vec(&command)?);
+        let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let trusted = |s: &crate::state::Settings| s.trusted_programs.contains(&key);
+        if trusted(&self.settings()) {
+            return Ok(());
+        }
+        let prompt = Prompt::Confirm {
+            title: "Run this program?".into(),
+            message: "This connection starts a program on your computer. You are asked once per command.".into(),
+            detail: command.join(" "),
+        };
+        if self.prompter.ask(session, prompt).await? != serde_json::Value::Bool(true) {
+            return Err(Error::Cancelled);
+        }
+        self.update_settings(|s| s.trusted_programs.push(key)).map(drop)
+    }
+
+    pub async fn launch(self: &Arc<Self>, node: &Node) -> Result<()> {
+        match node.protocol {
+            Protocol::App => {
+                let program = node.app.program.trim();
+                if program.is_empty() {
+                    return Err(Error::invalid("Enter a program for this connection."));
+                }
+                self.confirm_program(program, &node.app.args, None).await?;
+                let login = self.resolve_login(node, None).await?.login;
+                let args: Vec<String> = node.app.args.iter().map(|a| fill(a, node, &login)).collect();
+                spawn(program, &args)?;
+                self.record_start(node, &login.username);
+                Ok(())
+            }
+            Protocol::Rdp => {
+                let login = self.resolve_login(node, None).await?.login;
+                let file = std::env::temp_dir().join(format!("postern-{}.rdp", new_id()));
+                write_private(&file, &rdp_file(node, &login))?;
+                let path = file.to_string_lossy().into_owned();
+                let started = if cfg!(windows) {
+                    spawn("mstsc", std::slice::from_ref(&path))
+                } else if cfg!(target_os = "macos") {
+                    spawn("/usr/bin/open", std::slice::from_ref(&path))
+                } else {
+                    ["xfreerdp3", "xfreerdp", "remmina"]
+                        .iter()
+                        .find(|p| find_program(p).is_some())
+                        .ok_or_else(|| Error::Io("No RDP client was found. Install FreeRDP or Remmina.".into()))
+                        .and_then(|p| spawn(p, std::slice::from_ref(&path)))
+                };
+                // The client has read the file long before this. It holds no password.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    let _ = std::fs::remove_file(file);
+                });
+                started?;
+                self.record_start(node, &login.username);
+                Ok(())
+            }
+            _ => Err(Error::invalid("This connection opens in a tab.")),
+        }
+    }
+}
+
+/// There is deliberately no `{password}`: other users can read command lines.
+fn fill(argument: &str, node: &Node, login: &Login) -> String {
+    argument
+        .replace("{host}", &node.host)
+        .replace("{port}", &node.port.map(|p| p.to_string()).unwrap_or_default())
+        .replace("{username}", &login.username)
+        .replace("{domain}", &login.domain)
+        .replace("{name}", &node.name)
+}
+
+fn spawn(program: &str, args: &[String]) -> Result<()> {
+    let path = find_program(program).ok_or_else(|| Error::NotFound(format!("The program {program:?}")))?;
+    let mut child = std::process::Command::new(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Error::Io(format!("{program} could not be started: {e}")))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    Ok(options.open(path)?.write_all(text.as_bytes())?)
+}
+
+fn rdp_file(node: &Node, login: &Login) -> String {
+    // A line break in a value could add settings of its own.
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+    let user = if login.domain.is_empty() { login.username.clone() } else { format!("{}\\{}", login.domain, login.username) };
+    let mut lines = vec![
+        format!("full address:s:{}:{}", clean(&node.host), node.port_or_default()),
+        format!("username:s:{}", clean(&user)),
+        format!("redirectclipboard:i:{}", u8::from(node.rdp.clipboard)),
+        format!("audiomode:i:{}", if node.rdp.sound { 0 } else { 2 }),
+        format!("administrative session:i:{}", u8::from(node.rdp.admin_session)),
+        "authentication level:i:2".into(),
+        "prompt for credentials:i:0".into(),
+        "drivestoredirect:s:".into(),
+    ];
+    if !node.rdp.gateway.host.is_empty() {
+        lines.push(format!("gatewayhostname:s:{}", clean(&node.rdp.gateway.host)));
+        lines.push(format!("gatewayusagemethod:i:{}", if node.rdp.gateway.prefer_direct { 2 } else { 1 }));
+        lines.push("gatewayprofileusagemethod:i:1".into());
+    }
+    lines.join("\r\n") + "\r\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rdp_files_carry_no_password_and_no_injected_lines() {
+        let node = Node { host: "srv\r\nalternate shell:s:cmd".into(), protocol: Protocol::Rdp, ..Node::default() };
+        let login = Login { username: "bob".into(), password: "tops3cret".into(), ..Login::default() };
+        let text = rdp_file(&node, &login);
+        assert!(!text.contains("tops3cret"));
+        assert!(!text.lines().any(|l| l.starts_with("alternate shell")));
+    }
+}

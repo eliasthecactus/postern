@@ -1,0 +1,256 @@
+//! Live connections. One `Session` backs one tab in the UI.
+
+pub mod forward;
+pub mod pty;
+pub mod rdp;
+pub mod serial;
+pub mod sftp;
+pub mod ssh;
+pub mod telnet;
+pub mod vnc;
+
+use std::{
+    io::Write,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::mpsc};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    error::{Error, Result},
+    events::{Flow, Out, Sink},
+    model::*,
+    net::{self, BoxStream},
+    state::Core,
+};
+
+#[derive(Debug)]
+pub enum Input {
+    Bytes(Vec<u8>),
+    Resize { cols: u32, rows: u32 },
+    Json(Value),
+}
+
+/// What the UI asks to open: a stored connection, or one typed into the quick-connect bar.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenRequest {
+    pub node_id: Option<String>,
+    pub node: Option<Node>,
+    /// `sftp` or `tunnel` on an SSH connection.
+    pub view: Option<String>,
+    pub cols: u32,
+    pub rows: u32,
+    pub width: u16,
+    pub height: u16,
+    pub scale: u32,
+}
+
+pub struct Session {
+    pub id: String,
+    pub node: Node,
+    pub request: OpenRequest,
+    pub flow: Flow,
+    pub cancel: CancellationToken,
+    input: mpsc::Sender<Input>,
+    sink: Sink,
+    pub(crate) ssh: OnceLock<Arc<ssh::SshConn>>,
+    pub(crate) sftp: tokio::sync::OnceCell<russh_sftp::client::SftpSession>,
+    history: Mutex<Option<String>>,
+    log: Mutex<Option<std::fs::File>>,
+}
+
+impl Session {
+    pub fn event(&self, value: Value) {
+        (self.sink)(Out::Event(value));
+    }
+
+    /// Sends output to the view, and to the session log when one is open.
+    pub fn output(&self, bytes: Vec<u8>) {
+        if let Some(log) = self.log.lock().unwrap().as_mut() {
+            let _ = log.write_all(&bytes);
+        }
+        self.frame(bytes);
+    }
+
+    /// Sends bytes that are not terminal text.
+    pub fn frame(&self, bytes: Vec<u8>) {
+        self.flow.sent(bytes.len());
+        (self.sink)(Out::Bytes(bytes));
+    }
+
+    pub fn progress(&self, message: &str) {
+        self.event(json!({ "type": "status", "state": "connecting", "message": message }));
+    }
+
+    pub async fn send(&self, input: Input) -> Result<()> {
+        self.input.send(input).await.map_err(|_| Error::Protocol("This session has ended.".into()))
+    }
+
+    fn connected(&self, core: &Core, username: &str) {
+        self.event(json!({ "type": "status", "state": "connected", "username": username }));
+        *self.history.lock().unwrap() = Some(core.record_start(&self.node, username));
+        if self.node.terminal.log_session
+            && let Err(e) = self.open_log(core)
+        {
+            self.event(json!({ "type": "notice", "message": format!("The session log could not be opened: {e}") }));
+        }
+    }
+
+    fn open_log(&self, core: &Core) -> Result<()> {
+        let dir = core.log_dir();
+        std::fs::create_dir_all(&dir)?;
+        let name: String =
+            self.node.name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect();
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        *self.log.lock().unwrap() = Some(options.open(dir.join(format!("{name}-{}-{}.log", now(), &self.id[..8])))?);
+        Ok(())
+    }
+}
+
+impl Core {
+    /// Starts connecting in the background and returns the session at once.
+    pub fn open_session(self: &Arc<Self>, request: OpenRequest, sink: Sink) -> Result<Arc<Session>> {
+        let node = match (&request.node_id, &request.node) {
+            (Some(id), _) => self.node(id)?,
+            (None, Some(node)) if self.is_unlocked() => node.clone(),
+            (None, Some(_)) => return Err(Error::Locked),
+            (None, None) => return Err(Error::invalid("Nothing to connect to.")),
+        };
+        if node.kind == NodeKind::Folder {
+            return Err(Error::invalid("A folder cannot be opened as a session."));
+        }
+        let (input, rx) = mpsc::channel(256);
+        let session = Arc::new(Session {
+            id: new_id(),
+            node,
+            request,
+            flow: Flow::default(),
+            cancel: CancellationToken::new(),
+            input,
+            sink,
+            ssh: OnceLock::new(),
+            sftp: tokio::sync::OnceCell::new(),
+            history: Mutex::default(),
+            log: Mutex::default(),
+        });
+        self.sessions.lock().unwrap().insert(session.id.clone(), session.clone());
+        let core = self.clone();
+        let running = session.clone();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                result = core.run_session(&running, rx) => result,
+                () = running.cancel.cancelled() => Err(Error::Cancelled),
+            };
+            running.cancel.cancel();
+            core.sessions.lock().unwrap().remove(&running.id);
+            let (outcome, code, message) = match &result {
+                Ok(()) => ("closed", "", String::new()),
+                Err(Error::Cancelled) => ("closed", "cancelled", String::new()),
+                Err(e) => ("failed", e.code(), e.to_string()),
+            };
+            if let Some(id) = running.history.lock().unwrap().take() {
+                core.record_end(&id, outcome);
+            }
+            running.event(json!({ "type": "status", "state": outcome, "code": code, "message": message }));
+        });
+        Ok(session)
+    }
+
+    pub fn session(&self, id: &str) -> Result<Arc<Session>> {
+        self.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| Error::NotFound("That session".into()))
+    }
+
+    pub fn close_session(&self, id: &str) {
+        if let Ok(session) = self.session(id) {
+            session.cancel.cancel();
+        }
+    }
+
+    async fn run_session(self: &Arc<Self>, session: &Arc<Session>, rx: mpsc::Receiver<Input>) -> Result<()> {
+        match session.node.protocol {
+            Protocol::Ssh | Protocol::Sftp => ssh::run(self, session, rx).await,
+            Protocol::Telnet => telnet::run(self, session, rx).await,
+            Protocol::Local => pty::run(self, session, rx).await,
+            Protocol::Serial => serial::run(self, session, rx).await,
+            Protocol::Vnc => vnc::run(self, session, rx).await,
+            Protocol::Rdp => rdp::run(self, session, rx).await,
+            Protocol::Web | Protocol::App => Err(Error::invalid("This connection opens outside a session tab.")),
+        }
+    }
+
+    /// Opens a byte stream to a host the way the node is configured to reach it.
+    pub async fn dial(
+        self: &Arc<Self>,
+        node: &Node,
+        host: &str,
+        port: u16,
+        session: Option<&str>,
+        depth: usize,
+    ) -> Result<BoxStream> {
+        if host.trim().is_empty() {
+            return Err(Error::invalid("Enter a host for this connection."));
+        }
+        match self.effective_via(node)? {
+            Via::Inherit | Via::Direct => Ok(Box::new(net::tcp(host, port).await?)),
+            Via::Socks5 { host: proxy, port: proxy_port, username, password } => {
+                Ok(Box::new(net::socks5((&proxy, proxy_port), (&username, password.expose()), host, port).await?))
+            }
+            Via::Http { host: proxy, port: proxy_port, username, password } => {
+                let login = (username.as_str(), password.expose());
+                Ok(Box::new(net::http_connect((&proxy, proxy_port), login, host, port).await?))
+            }
+            // A folder's jump host lives in that same folder more often than not. It must not jump through itself.
+            Via::Ssh { connection_id } if connection_id == node.id => Ok(Box::new(net::tcp(host, port).await?)),
+            Via::Ssh { connection_id } => {
+                let jump = self.node(&connection_id)?;
+                let conn = self.ssh_connect(&jump, session, depth + 1).await?;
+                Ok(Box::new(conn.direct_tcpip(host, port).await?))
+            }
+        }
+    }
+
+    /// A loopback port that leads to the target through the node's jump host or proxy, for clients
+    /// that insist on opening their own TCP connection. `None` when the target is reachable directly.
+    pub(crate) async fn loopback_bridge(self: &Arc<Self>, session: &Arc<Session>) -> Result<Option<u16>> {
+        if matches!(self.effective_via(&session.node)?, Via::Inherit | Via::Direct) {
+            return Ok(None);
+        }
+        // Dial once up front, so an unreachable jump host fails here with a useful message.
+        let node = session.node.clone();
+        let first = self.dial(&node, &node.host, node.port_or_default(), Some(&session.id), 0).await?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let (core, session) = (self.clone(), session.clone());
+        tokio::spawn(async move {
+            let mut ready = Some(first);
+            loop {
+                let accepted = tokio::select! {
+                    () = session.cancel.cancelled() => return,
+                    accepted = listener.accept() => accepted,
+                };
+                let Ok((mut local, _)) = accepted else { return };
+                let _ = local.set_nodelay(true);
+                let remote = match ready.take() {
+                    Some(stream) => Ok(stream),
+                    None => core.dial(&node, &node.host, node.port_or_default(), Some(&session.id), 0).await,
+                };
+                let Ok(mut remote) = remote else { continue };
+                let cancel = session.cancel.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = cancel.cancelled() => {}
+                        _ = tokio::io::copy_bidirectional(&mut local, &mut remote) => {}
+                    }
+                });
+            }
+        });
+        Ok(Some(port))
+    }
+}
