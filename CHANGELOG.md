@@ -19,6 +19,7 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 - The key icon asks first when nothing on the screen wants a password
 
 ### Fixed
+- Deleting or leaving a shared vault and keeping its entries could lose them here, if the connection broke at the moment the server was told. They are kept now. This affects 0.2.0
 - The open tab could not be dragged to a side to split the window, only the others
 - A password inside an address, such as `ssh://alice:secret@web01`, showed up in the title of the tab. It is left out now
 - The switch for the place of a new vault looked unfinished

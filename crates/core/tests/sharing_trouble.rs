@@ -223,6 +223,16 @@ async fn an_entry_moves_from_one_shared_vault_to_another() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_should_be_kept_is_kept_when_an_answer_gets_lost() {
+    delete_with_a_broken_cable(Duration::ZERO).await;
+}
+
+/// The app is back before the server reads what it was told, and finds the shared vault alive.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_should_be_kept_is_kept_when_the_goodbye_is_late() {
+    delete_with_a_broken_cable(Duration::from_millis(1500)).await;
+}
+
+async fn delete_with_a_broken_cable(late: Duration) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let site = Site::new().await;
     let (olga, backend) = (person().await, *site.backend.lock().unwrap());
@@ -245,6 +255,7 @@ async fn what_should_be_kept_is_kept_when_an_answer_gets_lost() {
                     if left == Some(0) {
                         back.abort();
                         let _ = (&mut back).await;
+                        tokio::time::sleep(late).await;
                     }
                     far_out.write_all(&chunk[..n]).await.unwrap();
                     if left == Some(0) {
@@ -269,7 +280,7 @@ async fn what_should_be_kept_is_kept_when_an_answer_gets_lost() {
         .await;
         *cut.lock().unwrap() = Some(messages);
         let result = olga.core.call("share.delete", json!({ "id": id, "keep": true })).await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(2) + late).await;
         let deleted = site.server.overview().unwrap().iter().any(|l| l.starts_with(&id) && l.contains("deleted"));
         let doc = doc(&olga).await;
         let there = doc["nodes"].as_array().unwrap().iter().filter(|n| n["name"] == name).count();

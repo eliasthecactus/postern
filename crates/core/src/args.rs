@@ -144,7 +144,8 @@ mod tests {
         assert!(wish("--no-vault ssh://web01").without_vault);
         for name in ["team.postern", "./team.postern"] {
             let vault = wish(&format!("--vault {name}")).vault.unwrap();
-            assert_eq!(vault.as_os_str(), Path::new("/work").join("team.postern").as_os_str());
+            // As text, since paths with and without "./" are equal. Windows turns the first slash around.
+            assert_eq!(vault.to_string_lossy().replace('\\', "/"), "/work/team.postern");
         }
         assert_eq!(read("web01 --help"), Ok(Parsed::Help));
         assert_eq!(read("-V"), Ok(Parsed::Version));
