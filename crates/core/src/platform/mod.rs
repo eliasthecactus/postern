@@ -8,9 +8,14 @@ pub mod proxmox;
 mod sync;
 mod vsphere;
 
+pub(crate) use sync::tidy;
+
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -30,10 +35,13 @@ use crate::{
     secret::Secret,
     state::{Core, Resolved},
     totp::Totp,
+    vault::Origin,
 };
 
 const MAX_BODY: usize = 64 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// More than that is no list that anybody works with, and a hostile system could fill the memory.
+const MAX_MACHINES: usize = 50_000;
 
 /// One entry a platform reports.
 #[derive(Clone, Debug, Default)]
@@ -81,6 +89,16 @@ pub struct PlatformClient {
     /// Certificates accepted "just this once", until the vault is locked.
     accepted: Mutex<HashSet<String>>,
     machines: Mutex<HashMap<String, Machine>>,
+    /// The login was refused. Trying it again in the background could lock the account.
+    refused: AtomicBool,
+}
+
+/// What a platform reports.
+#[derive(Debug, Default)]
+struct Listing {
+    machines: Vec<Machine>,
+    /// Parts of the system that did not answer, as beginnings of ids. Nothing is known about what is in them.
+    silent: Vec<String>,
 }
 
 pub struct Reply {
@@ -143,6 +161,7 @@ impl PlatformClient {
             http: tokio::sync::Mutex::default(),
             accepted: Mutex::default(),
             machines: Mutex::default(),
+            refused: AtomicBool::default(),
         })
     }
 
@@ -170,6 +189,10 @@ impl PlatformClient {
 
     /// A connection to the system, encrypted and with its identity checked.
     async fn stream(&self, who: Asker<'_>) -> Result<BoxStream> {
+        who.core.agree(&self.node, true, who.session, who.quiet).await?;
+        if who.quiet && !who.core.reaches_quietly(&self.node)? {
+            return Err(Error::Cancelled);
+        }
         let plain = who.core.dial(&self.node, self.host(), self.port(), who.session, 0).await?;
         if self.url.scheme() == "http" {
             return Ok(plain);
@@ -199,6 +222,10 @@ impl PlatformClient {
     }
 
     async fn send(&self, who: Asker<'_>, request: Request<Full<Bytes>>) -> Result<Reply> {
+        // Reading a long list goes on for a while, and must not after the vault was locked.
+        if !who.core.is_unlocked() {
+            return Err(Error::Locked);
+        }
         let mut http = self.http.lock().await;
         let usable = match http.as_mut() {
             Some(sender) => sender.ready().await.is_ok(),
@@ -207,6 +234,7 @@ impl PlatformClient {
         if !usable {
             *http = None;
             let stream = self.stream(who).await?;
+            // This only sets things up. The first words are part of the exchange below.
             let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.map_err(network)?;
             tokio::spawn(connection);
             *http = Some(sender);
@@ -271,6 +299,7 @@ impl PlatformClient {
 
     /// The login for the system. Quiet callers get one only if it is stored here in full.
     async fn login(&self, who: Asker<'_>) -> Result<Resolved> {
+        who.core.agree(&self.node, true, who.session, who.quiet).await?;
         if self.platform.own_auth.is_none() {
             who.core.check_reach(self.node.share.as_deref(), &self.platform.auth)?;
         }
@@ -324,12 +353,17 @@ impl PlatformClient {
         if let Some(access) = access.as_ref().filter(|a| fresh(a)) {
             return Ok(access.clone());
         }
+        if who.quiet && self.refused.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let resolved = self.login(who).await?;
         let new = match self.platform.kind {
             PlatformKind::Guacamole => self.guacamole_sign_in(who, resolved).await,
             PlatformKind::Proxmox => self.proxmox_sign_in(who, resolved).await,
             PlatformKind::Vsphere => self.vsphere_sign_in(who, resolved).await,
-        }?;
+        };
+        self.refused.store(matches!(new, Err(Error::Auth(_))), Ordering::Relaxed);
+        let new = new?;
         Ok(access.insert(Arc::new(new)).clone())
     }
 
@@ -341,21 +375,29 @@ impl PlatformClient {
         }
     }
 
-    async fn list(&self, who: Asker<'_>) -> Result<Vec<Machine>> {
-        let machines = match self.platform.kind {
+    async fn list(&self, who: Asker<'_>) -> Result<Listing> {
+        let whole = |machines| Listing { machines, silent: Vec::new() };
+        let found = match self.platform.kind {
             PlatformKind::Guacamole => self.guacamole_list(who).await,
-            PlatformKind::Proxmox => self.proxmox_list(who).await,
-            PlatformKind::Vsphere => self.vsphere_list(who).await,
+            PlatformKind::Proxmox => self.proxmox_list(who).await.map(whole),
+            PlatformKind::Vsphere => self.vsphere_list(who).await.map(whole),
         }?;
-        *self.machines.lock().unwrap() = machines.iter().map(|m| (m.id.clone(), m.clone())).collect();
-        Ok(machines)
+        if found.machines.len() > MAX_MACHINES {
+            return Err(too_many());
+        }
+        *self.machines.lock().unwrap() = found.machines.iter().map(|m| (m.id.clone(), m.clone())).collect();
+        Ok(found)
     }
 
     async fn machine(&self, who: Asker<'_>, id: &str) -> Result<Machine> {
         // Machines move between nodes and change their state, so what was seen a while ago does not count.
-        let known = self.list(who).await?.into_iter().find(|m| m.id == id);
+        let known = self.list(who).await?.machines.into_iter().find(|m| m.id == id);
         known.ok_or_else(|| Error::NotFound(format!("This machine on {}", self.node.name)))
     }
+}
+
+fn too_many() -> Error {
+    Error::Protocol(format!("The system reports more than {MAX_MACHINES} entries. That cannot be right."))
 }
 
 fn network(e: hyper::Error) -> Error {
@@ -370,12 +412,24 @@ impl Core {
     pub fn platform_client(&self, id: &str) -> Result<Arc<PlatformClient>> {
         let node = self.node(id)?;
         let mut clients = self.platforms.lock().unwrap();
-        if let Some(client) = clients.get(id).filter(|c| c.node.updated_at == node.updated_at) {
+        // The folder around it decides about the route.
+        let same = |c: &&Arc<PlatformClient>| c.node.updated_at == node.updated_at && c.node.parent == node.parent;
+        if let Some(client) = clients.get(id).filter(same) {
             return Ok(client.clone());
         }
         let client = Arc::new(PlatformClient::new(node)?);
         clients.insert(id.to_owned(), client.clone());
         Ok(client)
+    }
+
+    /// Whether the way there needs nobody at the keyboard: signing in to a jump host may ask something.
+    fn reaches_quietly(&self, node: &Node) -> Result<bool> {
+        Ok(match self.effective_via(node)? {
+            Via::Ssh { connection_id } if connection_id != node.id => {
+                self.ssh_alive(&self.node(&connection_id)?).is_some()
+            }
+            _ => true,
+        })
     }
 
     pub(crate) async fn platform_call(self: &Arc<Self>, method: &str, id: &str, params: &Value) -> Result<Value> {
@@ -421,9 +475,11 @@ impl Core {
                         node.name
                     )));
                 }
-                let unedited = node.host == remote.host;
+                let unedited = node.host == remote.host || node.host.trim().is_empty();
                 if unedited && node.host != found {
-                    self.mutate(|doc| {
+                    // The first address of a machine is as good as the machine. Another one later is news.
+                    let origin = if remote.host.is_empty() { Origin::Here } else { Origin::Platform };
+                    self.mutate_from(origin, |doc| {
                         if let Some(node) = doc.nodes.iter_mut().find(|n| n.id == id) {
                             node.host.clone_from(&found);
                             if let Some(remote) = &mut node.remote {
@@ -433,7 +489,7 @@ impl Core {
                         Ok(())
                     })?;
                 }
-                Ok(json!(if unedited || node.host.is_empty() { found } else { node.host }))
+                Ok(json!(if unedited { found } else { node.host }))
             }
             "platform.console" if kind == PlatformKind::Vsphere => {
                 client.vsphere_console(who, &remote.id, params["browser"] == true).await.map(Value::from)

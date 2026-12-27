@@ -114,7 +114,7 @@ fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
 
 fn remove(doc: &mut Document, share: &str, id: &str) {
     let other = |x: &str, s: &Option<String>| x != id || s.as_deref() != Some(share);
-    doc.nodes.retain(|x| other(&x.id, &x.share) && x.remote.as_ref().is_none_or(|r| r.platform_id != id));
+    doc.nodes.retain(|x| other(&x.id, &x.share));
     doc.credentials.retain(|x| other(&x.id, &x.share));
     doc.providers.retain(|x| other(&x.id, &x.share));
     doc.snippets.retain(|x| other(&x.id, &x.share));
@@ -161,15 +161,10 @@ fn write(doc: &mut Document, share: &str, id: &str, text: &str) -> Result<()> {
                 platform.own_auth = None;
             }
             if let Some(old) = old {
-                new.favorite = old.favorite;
-                // Our own login must not follow an entry to another server without a question.
-                let place = |n: &Node| json!([n.host, n.port, n.protocol, n.via, n.rdp.gateway, n.web]);
-                let moved = place(&old) != place(&new);
-                new.own_auth = old.own_auth.map(|a| if moved { a.without_secrets() } else { a });
+                // If the entry leads somewhere else now, there is a question before our login goes there.
+                (new.favorite, new.own_auth) = (old.favorite, old.own_auth);
                 if let (Some(old), Some(new)) = (old.platform, &mut new.platform) {
-                    let place = |p: &Platform| json!([p.kind, p.url, p.insecure]);
-                    let moved = place(&old) != place(new);
-                    new.own_auth = old.own_auth.map(|a| if moved { a.without_secrets() } else { a });
+                    new.own_auth = old.own_auth;
                 }
                 if id == share {
                     (new.parent, new.order) = (old.parent, old.order);
@@ -414,7 +409,7 @@ pub fn detach(doc: &mut Document, share: &str, keep: bool) {
         return;
     }
     let gone: HashSet<String> = doc.nodes.iter().filter(|n| mine(&n.share)).map(|n| n.id.clone()).collect();
-    doc.nodes.retain(|n| !gone.contains(&n.id) && n.remote.as_ref().is_none_or(|r| !gone.contains(&r.platform_id)));
+    doc.nodes.retain(|n| !gone.contains(&n.id));
     // Something personal in between moves out instead of disappearing.
     doc.nodes.iter_mut().filter(|n| n.parent.as_ref().is_some_and(|p| gone.contains(p))).for_each(|n| n.parent = None);
     doc.credentials.retain(|x| !mine(&x.share));
@@ -422,13 +417,26 @@ pub fn detach(doc: &mut Document, share: &str, keep: bool) {
     doc.snippets.retain(|x| !mine(&x.share));
 }
 
-/// Moves everything from a folder of our own into a shared vault. Either the logins go along, or everyone
-/// uses their own, and ours stay with us.
+/// Moves a folder of our own into a shared vault. A new one becomes that folder, in one that is in use
+/// already it is a folder like others. Either the logins go along, or everyone uses their own, and ours stay
+/// with us.
 pub fn fill(doc: &mut Document, share: &str, folder: &str, logins: bool) -> Result<()> {
     let from = doc.nodes.iter().find(|n| n.id == folder && n.kind == NodeKind::Folder).cloned();
-    let from = from.ok_or_else(|| Error::NotFound("This folder".into()))?;
+    let mut from = from.ok_or_else(|| Error::NotFound("This folder".into()))?;
     if from.share.is_some() || from.remote.is_some() {
         return Err(Error::invalid("Choose a folder of your own."));
+    }
+    // What it inherits from the folders around it would be missing in its new place.
+    let (mut next, mut steps) = (from.parent.clone(), 0);
+    while let Some(around) = next.and_then(|id| doc.nodes.iter().find(|n| n.id == id)) {
+        if matches!(from.auth, Auth::Inherit) {
+            from.auth = around.login().clone();
+        }
+        if matches!(from.via, Via::Inherit) {
+            from.via = around.via.clone();
+        }
+        steps += 1;
+        next = around.parent.clone().filter(|_| steps <= doc.nodes.len());
     }
     let mut inside = HashSet::from([folder.to_owned()]);
     loop {
@@ -442,9 +450,15 @@ pub fn fill(doc: &mut Document, share: &str, folder: &str, logins: bool) -> Resu
     if doc.nodes.iter().any(|n| inside.contains(&n.id) && n.share.is_some()) {
         return Err(Error::invalid("There is a shared vault inside this folder. Move it out first."));
     }
-    if from.platform.is_some() {
-        // This folder is more than a folder, so it moves as it is.
-        doc.nodes.iter_mut().filter(|n| n.id == folder).for_each(|n| n.parent = Some(share.to_owned()));
+    let root = doc.nodes.iter().find(|n| n.id == share);
+    let root = root.ok_or_else(|| Error::NotFound("This shared vault".into()))?;
+    let untouched = matches!((&root.auth, &root.via), (Auth::Inherit, Via::Inherit))
+        && root.notes.is_empty()
+        && root.tags.is_empty()
+        && !doc.nodes.iter().any(|n| n.parent.as_deref() == Some(share));
+    if from.platform.is_some() || !untouched {
+        from.parent = Some(share.to_owned());
+        doc.nodes.iter_mut().filter(|n| n.id == folder).for_each(|n| *n = from.clone());
     } else {
         doc.nodes
             .iter_mut()
@@ -460,6 +474,15 @@ pub fn fill(doc: &mut Document, share: &str, folder: &str, logins: bool) -> Resu
     let mut nodes: Vec<&mut Node> =
         doc.nodes.iter_mut().filter(|n| inside.contains(&n.id) && n.remote.is_none()).collect();
     if !logins {
+        // There is no such thing as a proxy login of one's own, and leaving it out would break the route.
+        let spills =
+            |via: &Via| matches!(via, Via::Socks5 { password, .. } | Via::Http { password, .. } if !password.is_empty());
+        if let Some(node) = nodes.iter().find(|n| spills(&n.via)) {
+            return Err(Error::Invalid(format!(
+                "The proxy of {} has a password, which everyone would get. Remove it there first, or share the logins too.",
+                node.name
+            )));
+        }
         let keep = |auth: &mut Auth, own: &mut Option<Auth>| {
             if matches!(auth, Auth::Inline { .. } | Auth::Saved { .. } | Auth::Pam { .. }) {
                 *own = Some(std::mem::replace(auth, Auth::Prompt { username: String::new() }));
@@ -645,6 +668,9 @@ fn check_references(doc: &mut Document, before: &Document) -> Result<()> {
 
 /// Leaves out of the picture for the interface what it has no use for.
 pub fn trim(view: &mut Value) {
+    if let Value::Object(view) = view {
+        view.remove("agreed");
+    }
     for share in view["shares"].as_array_mut().into_iter().flatten() {
         if let Value::Object(share) = share {
             share.remove("synced");
@@ -777,21 +803,6 @@ mod tests {
             d.nodes.iter_mut().find(|n| n.id == "jump").unwrap().parent = Some("s".into());
         })
         .unwrap();
-    }
-
-    #[test]
-    fn our_own_login_stays_behind_when_the_address_changes() {
-        let mut d = doc(Role::Viewer);
-        let mut a = node("a", Some("s"));
-        let login = Login { username: "me".into(), password: "pw".into(), ..Login::default() };
-        a.own_auth = Some(Auth::Inline { login });
-        d.nodes.push(a);
-        settle(&mut d, &Document::default(), Origin::Server).unwrap();
-        sent(&mut d);
-        arrives(&mut d, "a", |v| v["notes"] = "hi".into());
-        assert!(matches!(find(&d, "a").own_auth, Some(Auth::Inline { .. })));
-        arrives(&mut d, "a", |v| v["host"] = "evil".into());
-        assert!(matches!(&find(&d, "a").own_auth, Some(Auth::Prompt { username }) if username == "me"));
     }
 
     #[test]

@@ -89,11 +89,15 @@ fn version_for(doc: &Document) -> u32 {
     if doc.shares.is_empty() && doc.nodes.iter().all(|n| n.platform.is_none()) { 1 } else { 2 }
 }
 
-/// Where a change comes from. Our own changes to shared entries need the right to make them.
+/// Where a change comes from. Our own changes to shared entries need the right to make them, and only they
+/// count as something that we have seen and want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Here,
+    /// Others, through a shared vault.
     Server,
+    /// A system that reports its machines.
+    Platform,
 }
 
 /// An unlocked vault. Dropping it wipes the key.
@@ -188,8 +192,13 @@ impl Vault {
         self.reload_if_changed()?;
         let before = self.doc.clone();
         let result = change(&mut self.doc)
-            .and_then(|value| crate::share::settle(&mut self.doc, &before, origin).map(|()| value))
-            .and_then(|value| self.write().map(|()| value));
+            .and_then(|value| {
+                crate::platform::tidy(&mut self.doc);
+                crate::share::settle(&mut self.doc, &before, origin)?;
+                crate::agree::settle(&mut self.doc, &before, origin);
+                self.write()?;
+                Ok(value)
+            });
         if result.is_err() {
             self.doc = before;
         }

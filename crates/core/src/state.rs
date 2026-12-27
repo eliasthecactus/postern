@@ -277,15 +277,14 @@ impl Core {
 
     /// Changes the document, saves it, and tells the UI to refresh.
     pub fn mutate<T>(&self, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
-        let result = self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.mutate(f)?;
-        (self.emit)("vault-changed", json!({}));
+        let result = self.mutate_from(Origin::Here, f)?;
         self.shares.wake();
         Ok(result)
     }
 
-    /// Takes over what others changed in a shared vault.
-    pub(crate) fn mutate_synced<T>(&self, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
-        let result = self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.mutate_as(Origin::Server, f)?;
+    /// Takes over what somebody or something else changed.
+    pub(crate) fn mutate_from<T>(&self, origin: Origin, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        let result = self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.mutate_as(origin, f)?;
         (self.emit)("vault-changed", json!({}));
         Ok(result)
     }
@@ -387,7 +386,14 @@ impl Core {
         Ok(found.source)
     }
 
+    /// The login for a connection that is being made now.
     pub async fn resolve_login(&self, node: &Node, session: Option<&str>) -> Result<Resolved> {
+        self.agree(node, false, session, false).await?;
+        self.stored_login(node, session).await
+    }
+
+    /// The same for ourselves, who may see it in any case.
+    pub async fn stored_login(&self, node: &Node, session: Option<&str>) -> Result<Resolved> {
         self.resolve_auth(&self.effective_auth(node)?, &node.name, node.protocol == Protocol::Rdp, session).await
     }
 

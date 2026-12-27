@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Access, Asker, Machine, PlatformClient, Reply, encode, form};
+use super::{Access, Asker, Listing, Machine, PlatformClient, Reply, encode, form};
 use crate::{
     error::{Error, Result},
     model::*,
@@ -163,6 +163,11 @@ impl PlatformClient {
     }
 
     async fn guacamole_get(&self, who: Asker<'_>, path: &str) -> Result<Value> {
+        let reply = self.guacamole_ask(who, path).await?;
+        if reply.status.is_success() { Ok(reply.json()) } else { Err(refused(&reply, "Reading the connections")) }
+    }
+
+    async fn guacamole_ask(&self, who: Asker<'_>, path: &str) -> Result<Reply> {
         let mut again = true;
         loop {
             let access = self.access(who).await?;
@@ -172,32 +177,40 @@ impl PlatformClient {
                 .body(Full::default())
                 .map_err(|e| Error::invalid(e.to_string()))?;
             let reply = self.send(who, request).await?;
-            if reply.status.is_success() {
-                return Ok(reply.json());
-            }
             // Tokens expire when they are not used for a while.
             if again && matches!(reply.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
                 self.forget(&access).await;
                 again = false;
                 continue;
             }
-            return Err(refused(&reply, "Reading the connections"));
+            return Ok(reply);
         }
     }
 
-    pub(super) async fn guacamole_list(&self, who: Asker<'_>) -> Result<Vec<Machine>> {
-        let mut out = Vec::new();
+    pub(super) async fn guacamole_list(&self, who: Asker<'_>) -> Result<Listing> {
+        let mut out = Listing::default();
+        let mut problem = None;
         let sources = self.access(who).await?.extra.clone();
         for source in sources.split(',').filter(|s| !s.is_empty()) {
             let path = format!("/api/session/data/{}/connectionGroups/ROOT/tree", encode(source));
-            match self.guacamole_get(who, &path).await {
-                Ok(tree) => collect(source, &tree, None, &mut out),
+            let reply = self.guacamole_ask(who, &path).await?;
+            match reply.status {
+                s if s.is_success() => collect(source, &reply.json(), None, &mut out.machines),
                 // Some sources only know users.
-                Err(Error::Protocol(_)) => {}
-                Err(e) => return Err(e),
+                StatusCode::NOT_FOUND => {}
+                _ => match refused(&reply, "Reading the connections") {
+                    e @ Error::Auth(_) => return Err(e),
+                    e => {
+                        out.silent.push(format!("{source}/"));
+                        problem = Some(e);
+                    }
+                },
             }
         }
-        Ok(out)
+        match problem {
+            Some(e) if out.machines.is_empty() => Err(e),
+            _ => Ok(out),
+        }
     }
 }
 

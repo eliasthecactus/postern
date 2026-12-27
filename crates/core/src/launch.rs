@@ -13,17 +13,25 @@ use crate::{
 
 impl Core {
     /// Asks once before a program named in the vault runs. Vaults can be shared or imported, so
-    /// opening a connection must not be a way to run something unseen.
+    /// opening a connection must not be a way to run something unseen. `filled` are the arguments with the
+    /// values of the entry, if these can change what the command does.
     pub async fn confirm_program(
         &self,
         program: &str,
         args: &[String],
+        filled: Option<&[String]>,
         folder: &str,
         session: Option<&str>,
     ) -> Result<()> {
-        let command = std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>();
+        let line = |args: &[String]| {
+            std::iter::once(program.to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>()
+        };
+        let command = line(args);
         // The folder counts too: "make" means something else in another place.
-        let digest = Sha256::digest(serde_json::to_vec(&(&command, folder))?);
+        let digest = Sha256::digest(match filled {
+            None => serde_json::to_vec(&(&command, folder))?,
+            Some(filled) => serde_json::to_vec(&(&command, folder, filled))?,
+        });
         let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let trusted = |s: &crate::state::Settings| s.trusted_programs.contains(&key);
         if trusted(&self.settings()) {
@@ -32,7 +40,8 @@ impl Core {
         let prompt = Prompt::Confirm {
             title: "Run this program?".into(),
             message: "This connection starts a program on your computer. You are asked once per command.".into(),
-            detail: shown(&command, folder),
+            detail: shown(&filled.map_or(command, line), folder),
+            confirm: "Run it".into(),
         };
         if self.prompter.ask(session, prompt).await? != serde_json::Value::Bool(true) {
             return Err(Error::Cancelled);
@@ -47,10 +56,17 @@ impl Core {
                 if program.is_empty() {
                     return Err(Error::invalid("Enter a program for this connection."));
                 }
-                self.confirm_program(program, &node.app.args, "", None).await?;
-                let login = self.resolve_login(node, None).await?.login;
-                let args = node.app.args.iter().map(|a| fill(a, node, &login)).collect::<Result<Vec<_>>>()?;
-                spawn(program, &args)?;
+                let args = &node.app.args;
+                let named = args.iter().any(|a| a.contains("{username}") || a.contains("{domain}"));
+                let login = if named { self.resolve_login(node, None).await?.login } else { Login::default() };
+                let filled = args.iter().map(|a| fill(a, node, &login)).collect::<Result<Vec<_>>>()?;
+                // Normally the command is agreed to once for all entries that use it. If someone else can change the
+                // values, or if a shell could read more into them than a name, the values are part of the question.
+                let values = [&node.host, &node.name, &login.username, &login.domain];
+                let special = node.share.is_some() || !values.into_iter().all(|v| is_name(v));
+                let shown = (special && filled != *args).then_some(filled.as_slice());
+                self.confirm_program(program, args, shown, "", None).await?;
+                spawn(program, &filled)?;
                 self.record_start(node, &login.username);
                 Ok(())
             }
@@ -84,11 +100,16 @@ impl Core {
     }
 }
 
+/// A host, user or display name that no shell would take for anything else.
+fn is_name(text: &str) -> bool {
+    !text.contains(" -") && text.chars().all(|c| c.is_alphanumeric() || " .,-_:@[]/+".contains(c))
+}
+
 /// The command as it would be typed, so that it is clear where one argument ends and the next begins.
-fn shown(command: &[&str], folder: &str) -> String {
+fn shown(command: &[String], folder: &str) -> String {
     let plain = |s: &str| !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"');
     let words: Vec<String> =
-        command.iter().map(|s| if plain(s) { (*s).to_owned() } else { format!("{s:?}") }).collect();
+        command.iter().map(|s| if plain(s) { s.clone() } else { format!("{s:?}") }).collect();
     let place = if folder.is_empty() { String::new() } else { format!("\nin {folder}") };
     words.join(" ") + &place
 }
@@ -159,8 +180,19 @@ mod tests {
 
     #[test]
     fn a_command_is_shown_without_ambiguity() {
+        let shown = |command: &[&str], folder| shown(&command.iter().map(|s| (*s).into()).collect::<Vec<_>>(), folder);
         assert_eq!(shown(&["ssh", "-o", "A b", ""], "/tmp/x"), "ssh -o \"A b\" \"\"\nin /tmp/x");
         assert_eq!(shown(&["echo", "a\nrm"], ""), "echo \"a\\nrm\"");
+    }
+
+    #[test]
+    fn values_that_a_shell_could_misread_are_noticed() {
+        for good in ["", "web01.lan", "fe80::1", "[::1]", "Web server 2", "anna@corp", "Zürich, Büro"] {
+            assert!(is_name(good), "{good}");
+        }
+        for bad in ["x; touch y", "$(id)", "`id`", "a|b", "a&b", "a>b", "x -o y", "a\nb", "%PATH%", "a'b", "a\"b", "a\\b"] {
+            assert!(!is_name(bad), "{bad}");
+        }
     }
 
     #[test]

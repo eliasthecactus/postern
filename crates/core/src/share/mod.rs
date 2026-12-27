@@ -25,6 +25,7 @@ use crate::{
     model::*,
     secret::Secret,
     state::Core,
+    vault::Origin,
 };
 
 /// The shared vaults that are being kept up to date right now.
@@ -220,7 +221,7 @@ impl Core {
                 entries.extend(page);
             }
             if !entries.is_empty() {
-                self.mutate_synced(|doc| {
+                self.mutate_from(Origin::Server, |doc| {
                     let start = share.roster.next;
                     let share = share_of_mut(doc, id)?;
                     let could = share.can_edit();
@@ -309,7 +310,7 @@ impl Core {
             let mut kept = Vec::new();
             let last = !page.more;
             if !genuine.is_empty() || !older.is_empty() || (last && (full || page.seq != share.seq)) {
-                self.mutate_synced(|doc| {
+                self.mutate_from(Origin::Server, |doc| {
                     for (item, text) in &older {
                         form::rewind(doc, id, &item.id, Some((text, item.version, item.sig.clone())))?;
                     }
@@ -385,7 +386,7 @@ impl Core {
             }
         }
         if !sent.is_empty() {
-            self.mutate_synced(|doc| {
+            self.mutate_from(Origin::Server, |doc| {
                 share_of_mut(doc, id)?.synced.extend(sent);
                 Ok(())
             })?;
@@ -500,7 +501,7 @@ impl Core {
                     Ok(Op::Revoke { id: invite.clone(), rotation })
                 })
                 .await?;
-                self.mutate_synced(|doc| {
+                self.mutate_from(Origin::Server, |doc| {
                     share_of_mut(doc, &id)?.invites.remove(&invite);
                     Ok(())
                 })?;
@@ -576,7 +577,7 @@ impl Core {
         if let Some(worker) = self.shares.0.lock().unwrap().remove(id) {
             worker.task.abort();
         }
-        self.mutate_synced(|doc| {
+        self.mutate_from(Origin::Server, |doc| {
             detach(doc, id, keep);
             Ok(())
         })?;
@@ -640,7 +641,7 @@ impl Core {
         share.follow(std::slice::from_ref(&first))?;
         let mut link = Link::open(self, server, Trust::Ask).await?;
         link.ask(Ask::Create { space: id.clone(), server_key: key.to_owned(), first }).await?;
-        self.mutate_synced(|doc| {
+        self.mutate_from(Origin::Server, |doc| {
             let order = doc.nodes.iter().map(|n| n.order).fold(0.0, f64::max) + 1.0;
             doc.shares.push(share);
             doc.nodes.push(Node {
@@ -713,7 +714,7 @@ impl Core {
             }
         }
         let waiting = share.waiting;
-        self.mutate_synced(|doc| {
+        self.mutate_from(Origin::Server, |doc| {
             doc.shares.push(share);
             Ok(())
         })?;
@@ -740,7 +741,7 @@ impl Core {
         })
         .await?;
         let seed = Secret::new(invite.seed().as_str());
-        self.mutate_synced(|doc| {
+        self.mutate_from(Origin::Server, |doc| {
             share_of_mut(doc, id)?.invites.insert(invite.id(), seed.clone());
             Ok(())
         })?;

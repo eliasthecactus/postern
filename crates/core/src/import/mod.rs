@@ -116,6 +116,11 @@ impl Imported {
             self.note(format!("Consoles left out because their platform is not in the file: {orphans}"));
         }
         for node in &mut self.nodes {
+            // These have a meaning only in the vault they were made in. A login in here would escape the check below.
+            (node.share, node.own_auth) = (None, None);
+            if let Some(platform) = &mut node.platform {
+                platform.own_auth = None;
+            }
             let unknown = |auth: &Auth| match auth {
                 Auth::Saved { credential_id } => !credentials.contains(credential_id),
                 Auth::Pam { secret } => !providers.contains(&secret.provider_id),
@@ -243,7 +248,8 @@ impl Imported {
             doc.credentials.push(credential);
         }
         for mut provider in self.providers {
-            provider.share.clone_from(&share);
+            // Others get to know the system, but not the account that is used there.
+            (provider.share, provider.own_login) = (share.clone(), share.is_some());
             map(&mut provider.id);
             provider.updated_at = now();
             doc.providers.push(provider);
@@ -343,7 +349,8 @@ struct ExportFile {
 /// With a password the export is encrypted and complete. Without one, secrets are left out.
 pub fn export(doc: &Document, password: Option<&str>) -> Result<Vec<u8>> {
     // Membership in a shared vault stays here. Its entries go along like all others.
-    let mut shared = Document { known_hosts: Vec::new(), history: Vec::new(), ..doc.clone() };
+    let mut shared =
+        Document { known_hosts: Vec::new(), history: Vec::new(), agreed: Default::default(), ..doc.clone() };
     for id in doc.shares.iter().map(|s| &s.id) {
         crate::share::detach(&mut shared, id, true);
     }

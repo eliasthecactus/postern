@@ -45,11 +45,13 @@ pub enum Prompt {
         message: String,
         fields: Vec<Field>,
     },
-    /// A yes or no question about something that will run on this computer.
+    /// A yes or no question about something that will run, or where a login will go.
     Confirm {
         title: String,
         message: String,
         detail: String,
+        /// The text of the button that says yes.
+        confirm: String,
     },
     /// First contact with a server, or a known server that shows a different key.
     Identity {

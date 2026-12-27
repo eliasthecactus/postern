@@ -29,6 +29,9 @@ pub struct Document {
     pub known_hosts: Vec<KnownHost>,
     pub history: Vec<HistoryEntry>,
     pub shares: Vec<Share>,
+    /// What we said yes to for entries that others can change, by entry. Never leaves this vault.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agreed: BTreeMap<String, Vec<String>>,
 }
 
 /// A vault that is shared with others through a server. Its entries live in this document like all others
@@ -265,17 +268,6 @@ pub enum Auth {
         #[serde(flatten)]
         secret: PamRef,
     },
-}
-
-impl Auth {
-    /// The same person without the password, for when it is not sure any more where that would go.
-    pub fn without_secrets(&self) -> Auth {
-        match self {
-            Auth::Inline { login } => Auth::Prompt { username: login.username.clone() },
-            Auth::Saved { .. } | Auth::Pam { .. } => Auth::Prompt { username: String::new() },
-            other => other.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

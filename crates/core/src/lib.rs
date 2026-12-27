@@ -1,5 +1,6 @@
 //! The engine behind Postern. It has no UI dependency, so every protocol can be tested headless.
 
+mod agree;
 pub mod api;
 pub mod clipboard;
 pub mod error;
