@@ -126,8 +126,11 @@ impl Session {
             self.forget_password();
         }
         let password = self.accepted_password().is_some() || core.has_password(&self.node);
+        // In this order, because whoever hears of the entry or the session reads the history at once.
+        let entry = HistoryEntry::start(&self.node, username);
+        *self.history.lock().unwrap() = Some(entry.clone());
+        core.note(entry);
         self.event(json!({ "type": "status", "state": "connected", "username": username, "password": password }));
-        *self.history.lock().unwrap() = Some(core.record_start(&self.node, username));
         if self.node.terminal.log_session
             && let Err(e) = self.record(core, true)
         {

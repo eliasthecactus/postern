@@ -53,6 +53,26 @@ fn put(list: &mut Vec<HistoryEntry>, entries: Vec<HistoryEntry>) {
     list.truncate(HISTORY_KEPT);
 }
 
+impl HistoryEntry {
+    pub(crate) fn start(node: &Node, username: &str) -> Self {
+        Self {
+            id: new_id(),
+            node_id: node.id.clone(),
+            name: node.name.clone(),
+            protocol: node.protocol,
+            target: if node.host.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}", node.host, node.port_or_default())
+            },
+            username: username.to_owned(),
+            started_at: now(),
+            ended_at: None,
+            outcome: "connected".into(),
+        }
+    }
+}
+
 impl Core {
     /// The key for the files outside the vault. The first use puts it into the vault.
     pub(crate) fn files_key(&self) -> Result<Key> {
@@ -118,32 +138,12 @@ impl Core {
         }
     }
 
-    fn note(&self, entry: HistoryEntry) {
+    pub(crate) fn note(&self, entry: HistoryEntry) {
         put(&mut self.beside.lock().unwrap().fresh, vec![entry]);
         self.catch_up();
         if self.is_unlocked() {
             (self.emit)("vault-changed", json!({}));
         }
-    }
-
-    pub(crate) fn record_start(&self, node: &Node, username: &str) -> HistoryEntry {
-        let entry = HistoryEntry {
-            id: new_id(),
-            node_id: node.id.clone(),
-            name: node.name.clone(),
-            protocol: node.protocol,
-            target: if node.host.is_empty() {
-                String::new()
-            } else {
-                format!("{}:{}", node.host, node.port_or_default())
-            },
-            username: username.to_owned(),
-            started_at: now(),
-            ended_at: None,
-            outcome: "connected".into(),
-        };
-        self.note(entry.clone());
-        entry
     }
 
     pub(crate) fn record_end(&self, entry: HistoryEntry, outcome: &str) {
@@ -152,8 +152,7 @@ impl Core {
 
     /// Something that opened outside, where nobody sees when it ends.
     pub fn record_opened(&self, node: &Node, username: &str) {
-        let entry = self.record_start(node, username);
-        self.note(HistoryEntry { outcome: "opened".into(), ..entry });
+        self.note(HistoryEntry { outcome: "opened".into(), ..HistoryEntry::start(node, username) });
     }
 
     /// The history of this computer, together with what older versions wrote into the vault.

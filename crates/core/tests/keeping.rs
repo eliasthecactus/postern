@@ -2,9 +2,15 @@
 
 mod common;
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use common::{Rig, answers};
+use postern_core::{Clipboard, Core};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -57,6 +63,44 @@ async fn sessions_leave_the_vault_alone_and_end_in_the_history() {
 
     rig.call("history.clear", json!({})).await;
     assert_eq!(history().await, json!([]));
+}
+
+/// The interface reads the history again as soon as it hears of a change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_starts_is_never_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let looks: Arc<Mutex<Option<Arc<Core>>>> = Arc::default();
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (who, all) = (looks.clone(), seen.clone());
+    let emit = Arc::new(move |name: &str, _: Value| {
+        let core = who.lock().unwrap().clone();
+        if let Some(core) = core.filter(|_| name == "vault-changed") {
+            let look = core.call("vault.snapshot", json!({}));
+            let view = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(look)).unwrap();
+            all.lock().unwrap().push(view["history"][0]["outcome"].clone());
+        }
+    });
+    let core = Core::new(dir.path().to_owned(), emit, Clipboard::in_memory());
+    let vault = json!({ "path": null, "name": "Test", "password": "a long test password" });
+    core.call("vault.create", vault).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let node = json!({ "name": "t", "kind": "connection", "protocol": "telnet", "host": "127.0.0.1", "port": port });
+    // Makes the key for the file next to the vault, so that only the history changes below.
+    core.call("tabs.save", json!({ "tabs": [] })).await.unwrap();
+    *looks.lock().unwrap() = Some(core.clone());
+    let request = serde_json::from_value(json!({ "node": node, "cols": 80, "rows": 24 })).unwrap();
+    let (said, mut hears) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Arc::new(move |out| {
+        if let postern_core::Out::Event(event) = out {
+            let _ = said.send(event);
+        }
+    });
+    let _session = core.open_session(request, sink).unwrap();
+    let _server = listener.accept().await.unwrap();
+    while hears.recv().await.unwrap()["state"] != "connected" {}
+    *looks.lock().unwrap() = None;
+    assert_eq!(*seen.lock().unwrap(), ["connected"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
