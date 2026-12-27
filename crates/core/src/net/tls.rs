@@ -11,7 +11,6 @@ use rustls::{
     crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
-use sha2::{Digest, Sha256};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use super::{BoxStream, bare};
@@ -71,11 +70,7 @@ impl ServerCertVerifier for Capture {
     }
 }
 
-/// `SHA256:` followed by colon-separated hex, as certificate viewers print it.
-pub fn fingerprint(der: &[u8]) -> String {
-    let hex: Vec<String> = Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect();
-    format!("SHA256:{}", hex.join(":"))
-}
+pub use postern_share::crypto::fingerprint;
 
 /// A certificate problem in words. The original text names types of the TLS library.
 pub fn explain(problem: &str) -> &'static str {

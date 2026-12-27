@@ -271,10 +271,13 @@ impl PlatformClient {
 
     /// The login for the system. Quiet callers get one only if it is stored here in full.
     async fn login(&self, who: Asker<'_>) -> Result<Resolved> {
-        if who.quiet && !who.core.is_silent(&self.platform.auth)? {
+        if self.platform.own_auth.is_none() {
+            who.core.check_reach(self.node.share.as_deref(), &self.platform.auth)?;
+        }
+        if who.quiet && !who.core.is_silent(self.platform.login())? {
             return Err(Error::Cancelled);
         }
-        let auth = match &self.platform.auth {
+        let auth = match self.platform.login() {
             Auth::Inherit | Auth::None => Auth::Prompt { username: String::new() },
             other => other.clone(),
         };

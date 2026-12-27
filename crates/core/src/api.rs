@@ -87,6 +87,7 @@ impl Core {
                 done
             }
             "key.install" => self.install_key(&p.text("sessionId")?, &p.text("credentialId")?).await,
+            method if method.starts_with("share.") => self.share_call(method, &p.0).await,
             method if method.starts_with("platform.") => self.platform_call(method, &p.text("id")?, &p.0).await,
             method if method.starts_with("sftp.") => self.sftp_call(method, &p).await,
             _ => {
@@ -127,14 +128,17 @@ impl Core {
             "vault.create" => {
                 let password = Secret::new(p.text("password")?);
                 self.create_vault(p.get("path")?, &p.text("name")?, password.expose())?;
+                self.follow_shares();
                 done
             }
             "vault.unlock" => {
                 self.unlock(Secret::new(p.text("password")?).expose())?;
+                self.follow_shares();
                 done
             }
             "vault.unlockDevice" => {
                 self.unlock_with_device()?;
+                self.follow_shares();
                 done
             }
             "vault.lock" => {

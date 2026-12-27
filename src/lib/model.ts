@@ -49,6 +49,7 @@ export const newPlatform = (kind: PlatformKind): Platform => ({
   kind,
   url: "",
   auth: { mode: "inline", ...emptyLogin() },
+  ownAuth: null,
   apiToken: false,
   insecure: false,
   autoRefresh: true,
@@ -114,6 +115,8 @@ export function newNode(kind: Node["kind"], parent: string | null, protocol: Pro
     app: { program: "", args: [] },
     platform: null,
     remote: null,
+    share: null,
+    ownAuth: null,
     updatedAt: 0,
   };
 }
@@ -123,6 +126,7 @@ export const newCredential = (): Credential => ({
   name: "",
   notes: "",
   source: { type: "login", ...emptyLogin() },
+  share: null,
   updatedAt: 0,
 });
 
@@ -143,6 +147,8 @@ export const newProvider = (kind: ProviderKind): Provider => ({
   namespace: "",
   caPem: "",
   autoCheckIn: true,
+  share: null,
+  ownLogin: false,
   updatedAt: 0,
 });
 
@@ -221,7 +227,10 @@ export function inheritedFrom(doc: Doc, node: Node, key: "auth" | "via"): Node |
     seen.add(parent);
     const folder = doc.nodes.find((n) => n.id === parent);
     if (!folder) return null;
-    if (folder[key].mode !== "inherit") return folder;
+    const found = key === "auth" ? (folder.ownAuth ?? folder.auth) : folder.via;
+    if (found.mode !== "inherit") return folder;
+    // Entries of a shared vault take nothing from the personal folders around it.
+    if (folder.share === folder.id) return null;
     parent = folder.parent;
   }
   return null;

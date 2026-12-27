@@ -2,6 +2,8 @@ import {
   ArrowUpCircle,
   ChevronRight,
   ClipboardList,
+  CloudAlert,
+  CloudOff,
   Copy,
   CopyPlus,
   ExternalLink,
@@ -24,12 +26,14 @@ import {
   Settings,
   Star,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { keyHint } from "../lib/keys";
 import { PLATFORMS, targetOf } from "../lib/model";
+import { isShareRoot, mayEdit } from "../lib/shares";
 import {
   attempt,
   copyLogin,
@@ -40,6 +44,7 @@ import {
   edit,
   getStore,
   lock,
+  moveNodes,
   open,
   openConsole,
   patchSettings,
@@ -55,7 +60,7 @@ import {
   useUi,
 } from "../lib/store";
 import { descendants, orderAt, type Row, visibleRows } from "../lib/tree";
-import type { Node, PlatformKind } from "../lib/types";
+import type { Node, PlatformKind, ShareState as State } from "../lib/types";
 import { useUpdate } from "../lib/update";
 import { startDrag, under } from "../ui/drag";
 import { Arch, Button, type Glow, IconButton } from "../ui/kit";
@@ -127,6 +132,8 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
     node.kind === "folder"
       ? descendants(getStore().doc?.nodes ?? [], node.id).filter((n) => n.kind === "connection")
       : [];
+  const doc = getStore().doc;
+  const editable = !!doc && mayEdit(doc, node.share);
   const hosts = many ? selected.filter((n) => n.kind === "connection") : inside;
   const ssh = node.protocol === "ssh";
   if (many) {
@@ -159,16 +166,30 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
         run: () => openAll(inside),
       },
       null,
-      { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection", node.id) },
-      { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder", node.id) },
+      isShareRoot(node) && {
+        label: "Members and invites…",
+        icon: <Users size={14} />,
+        run: () => setStore({ section: "shares" }),
+      },
+      !node.share &&
+        !node.remote && {
+          label: "Share this folder…",
+          icon: <Users size={14} />,
+          run: () => setStore({ sharing: { folder: node } }),
+        },
+      null,
+      editable && { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection", node.id) },
+      editable && { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder", node.id) },
       null,
       { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
-      !node.remote && {
-        label: "Delete…",
-        icon: <Trash2 size={14} />,
-        danger: true,
-        run: () => void removeNodes([node.id]),
-      },
+      !node.remote &&
+        !isShareRoot(node) &&
+        editable && {
+          label: "Delete…",
+          icon: <Trash2 size={14} />,
+          danger: true,
+          run: () => void removeNodes([node.id]),
+        },
     ];
   }
   const external = node.protocol === "web" || node.protocol === "app" || node.rdp.external;
@@ -206,18 +227,20 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
       icon: <Star size={14} />,
       run: () => void attempt(() => saveItem("nodes", { ...node, favorite: !node.favorite })),
     },
-    !["guacamole", "proxmox"].includes(node.protocol) && {
-      label: "Duplicate",
-      icon: <CopyPlus size={14} />,
-      run: () => void attempt(() => call("node.duplicate", { id: node.id })),
-    },
+    editable &&
+      !["guacamole", "proxmox"].includes(node.protocol) && {
+        label: "Duplicate",
+        icon: <CopyPlus size={14} />,
+        run: () => void attempt(() => call("node.duplicate", { id: node.id })),
+      },
     { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
-    !node.remote && {
-      label: "Delete…",
-      icon: <Trash2 size={14} />,
-      danger: true,
-      run: () => void removeNodes([node.id]),
-    },
+    !node.remote &&
+      editable && {
+        label: "Delete…",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        run: () => void removeNodes([node.id]),
+      },
   ];
 }
 
@@ -233,6 +256,7 @@ export function Sidebar() {
   const reach = useStore((s) => s.reach);
   const power = useStore((s) => s.power);
   const asking = useStore((s) => s.asking);
+  const shares = useStore((s) => s.shares);
   const settings = useUi();
   const update = useUpdate((s) => s.found);
   const [drop, setDrop] = useState<Drop | null>(null);
@@ -304,7 +328,7 @@ export function Sidebar() {
           current.where === "after",
           moving,
         );
-        void attempt(() => call("node.move", { ids: [...moving], parent, order }));
+        void moveNodes([...moving], parent, order);
       },
       onEnd: () => setDrop(null),
     });
@@ -448,7 +472,9 @@ export function Sidebar() {
                 <>
                   <ChevronRight size={14} className={`chevron ${row.open ? "open" : ""}`} />
                   <span className="folder" style={{ color: node.color ?? undefined }}>
-                    {node.platform ? (
+                    {isShareRoot(node) ? (
+                      <Users size={15} />
+                    ) : node.platform ? (
                       <ServerCog size={15} />
                     ) : row.open ? (
                       <FolderOpen size={15} />
@@ -465,6 +491,7 @@ export function Sidebar() {
               {node.kind === "connection" && (
                 <span className="detail ellipsis">{targetOf(node) === node.name ? "" : targetOf(node)}</span>
               )}
+              {isShareRoot(node) && <ShareState state={shares[node.id]} />}
               {node.platform && (
                 <IconButton
                   label={`Refresh ${node.name}`}
@@ -526,6 +553,27 @@ export function Sidebar() {
       <Grip />
     </aside>
   );
+}
+
+/** Only what needs attention: people who wait, and a server that cannot be reached. */
+function ShareState({ state }: { state?: State }) {
+  const open = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setStore({ section: "shares" });
+  };
+  if (state?.requests?.length)
+    return (
+      <button type="button" className="badge" title="Would like to join" onClick={open}>
+        {state.requests.length}
+      </button>
+    );
+  if (state?.state === "offline" || state?.state === "problem")
+    return (
+      <IconButton label={state.message || "Offline"} small onClick={open}>
+        {state.state === "offline" ? <CloudOff size={13} /> : <CloudAlert size={13} />}
+      </IconButton>
+    );
+  return null;
 }
 
 function Grip() {

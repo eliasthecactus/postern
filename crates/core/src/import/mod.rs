@@ -232,7 +232,9 @@ impl Imported {
             node.updated_at = now();
             doc.nodes.push(node);
         }
+        let share = parent.and_then(|p| doc.nodes.iter().find(|n| n.id == p)?.share.clone());
         for mut credential in self.credentials {
+            credential.share.clone_from(&share);
             map(&mut credential.id);
             if let CredentialSource::Pam { secret } = &mut credential.source {
                 map_pam(secret);
@@ -241,12 +243,13 @@ impl Imported {
             doc.credentials.push(credential);
         }
         for mut provider in self.providers {
+            provider.share.clone_from(&share);
             map(&mut provider.id);
             provider.updated_at = now();
             doc.providers.push(provider);
         }
         for snippet in self.snippets {
-            doc.snippets.push(Snippet { id: new_id(), updated_at: now(), ..snippet });
+            doc.snippets.push(Snippet { id: new_id(), updated_at: now(), share: share.clone(), ..snippet });
         }
         count
     }
@@ -339,7 +342,11 @@ struct ExportFile {
 
 /// With a password the export is encrypted and complete. Without one, secrets are left out.
 pub fn export(doc: &Document, password: Option<&str>) -> Result<Vec<u8>> {
-    let shared = Document { known_hosts: Vec::new(), history: Vec::new(), ..doc.clone() };
+    // Membership in a shared vault stays here. Its entries go along like all others.
+    let mut shared = Document { known_hosts: Vec::new(), history: Vec::new(), ..doc.clone() };
+    for id in doc.shares.iter().map(|s| &s.id) {
+        crate::share::detach(&mut shared, id, true);
+    }
     let mut file = ExportFile { format: "postern-export".into(), version: 1, kdf: None, payload: None, document: None };
     if let Some(password) = password {
         if password.chars().count() < crate::vault::MIN_PASSWORD {

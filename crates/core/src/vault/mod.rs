@@ -77,6 +77,13 @@ impl VaultFile {
     }
 }
 
+/// Where a change comes from. Our own changes to shared entries need the right to make them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Here,
+    Server,
+}
+
 /// An unlocked vault. Dropping it wipes the key.
 pub struct Vault {
     path: PathBuf,
@@ -161,10 +168,16 @@ impl Vault {
     /// first, so concurrent edits to different entries both survive. If the change or the save
     /// fails, memory goes back to what is on disk.
     pub fn mutate<T>(&mut self, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        self.mutate_as(Origin::Here, change)
+    }
+
+    pub fn mutate_as<T>(&mut self, origin: Origin, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
         let _guard = self.lock_file()?;
         self.reload_if_changed()?;
         let before = self.doc.clone();
-        let result = change(&mut self.doc).and_then(|value| self.write().map(|()| value));
+        let result = change(&mut self.doc)
+            .and_then(|value| crate::share::settle(&mut self.doc, &before, origin).map(|()| value))
+            .and_then(|value| self.write().map(|()| value));
         if result.is_err() {
             self.doc = before;
         }

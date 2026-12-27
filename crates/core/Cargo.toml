@@ -13,6 +13,7 @@ default = ["sound"]
 sound = ["ironrdp-client/sound"]
 
 [dependencies]
+postern-share.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -74,5 +75,6 @@ quick-xml = "0.43"
 csv = "1"
 
 [dev-dependencies]
+postern-server = { path = "../server" }
 rand = "0.10"
 wiremock = "0.6"

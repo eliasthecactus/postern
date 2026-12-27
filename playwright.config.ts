@@ -25,7 +25,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "cargo run -q -p postern-devbridge",
+      command: "cargo build -q -p postern-server && cargo run -q -p postern-devbridge",
       env: { POSTERN_DIR: "target/e2e", POSTERN_PORT: String(port), POSTERN_TOKEN: token },
       port,
       timeout: 600_000,

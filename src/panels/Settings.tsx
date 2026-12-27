@@ -14,6 +14,7 @@ import {
   SquareTerminal,
   Trash2,
   Upload,
+  Users,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -21,6 +22,7 @@ import { call, errorOf, inApp } from "../lib/bridge";
 import { duration, when } from "../lib/format";
 import { emptyLogin, newCredential, newProvider, PROTOCOLS, PROVIDERS } from "../lib/model";
 import { openLink, pickFile, pickFolder, pickSave } from "../lib/platform";
+import { mayEdit, nameOf } from "../lib/shares";
 import {
   ask,
   attempt,
@@ -65,11 +67,13 @@ import {
 import { fontStack } from "../views/TerminalView";
 import { LoginFields, PamFields } from "./Editor";
 import { strength } from "./LockScreen";
+import { ShareField, Shares, ShareTag } from "./Shares";
 
 const NAV: { group: string; items: { id: Section; label: string; icon: typeof Palette }[] }[] = [
   {
     group: "Vault",
     items: [
+      { id: "shares", label: "Shared vaults", icon: Users },
       { id: "credentials", label: "Credentials", icon: KeyRound },
       { id: "providers", label: "PAM and passwords", icon: ShieldCheck },
       { id: "snippets", label: "Snippets", icon: ClipboardList },
@@ -155,6 +159,8 @@ function Body({
     </div>
   );
   switch (section) {
+    case "shares":
+      return <Shares doc={doc} title={title} />;
     case "credentials":
       return <Credentials doc={doc} title={title} />;
     case "providers":
@@ -192,10 +198,12 @@ type SheetProps<T> = {
   onClose: () => void;
   collection: string;
   valid: (item: T) => string | null;
+  /** The shared vault it belongs to, if we may not change anything there. */
+  locked?: string;
   children: (item: T, change: (patch: Partial<T>) => void) => ReactNode;
 };
 /** The frame every small editor shares. */
-function ItemSheet<T extends object>({ label, initial, onClose, collection, valid, children }: SheetProps<T>) {
+function ItemSheet<T extends object>({ label, initial, onClose, collection, valid, locked, children }: SheetProps<T>) {
   const [item, setItem] = useState(initial);
   const [error, setError] = useState("");
   const save = async () => {
@@ -222,30 +230,40 @@ function ItemSheet<T extends object>({ label, initial, onClose, collection, vali
           <h2>{label}</h2>
         </div>
         <div className="content" style={{ maxHeight: "66vh" }}>
-          {children(item, (patch) => setItem((old) => ({ ...old, ...patch })))}
+          {locked && <p className="note">You may use what is in {locked}, but not change it.</p>}
+          <fieldset disabled={!!locked}>{children(item, (patch) => setItem((old) => ({ ...old, ...patch })))}</fieldset>
         </div>
         <div className="actions">
           <span className="grow" role="alert" style={{ color: "var(--bad)" }}>
             {error}
           </span>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" tone="primary">
-            Save
-          </Button>
+          <Button onClick={onClose}>{locked ? "Close" : "Cancel"}</Button>
+          {!locked && (
+            <Button type="submit" tone="primary">
+              Save
+            </Button>
+          )}
         </div>
       </form>
     </Modal>
   );
 }
 
+const lockedIn = (doc: Doc, item: { share: string | null }) =>
+  mayEdit(doc, item.share) ? undefined : nameOf(doc, item.share);
+
+const forEveryone = (doc: Doc, item: { share: string | null }) =>
+  item.share ? ` It goes for everyone in ${nameOf(doc, item.share)}.` : "";
+
 // Credentials
 
 function Credentials({ doc, title }: { doc: Doc; title: Title }) {
   const [editing, setEditing] = useState<Credential | null>(null);
   const uses = (id: string) =>
-    doc.nodes.filter(
-      (n) => (n.auth.mode === "saved" && n.auth.credentialId === id) || n.rdp.gateway.credentialId === id,
-    ).length;
+    doc.nodes.filter((n) => {
+      const logins = [n.auth, n.ownAuth, n.platform?.auth, n.platform?.ownAuth];
+      return logins.some((a) => a?.mode === "saved" && a.credentialId === id) || n.rdp.gateway.credentialId === id;
+    }).length;
   const generate = async () => {
     const name = await ask({
       title: "Create an SSH key",
@@ -298,7 +316,9 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
                 <div key={c.id} className="list-row">
                   <KeyRound size={16} className="icon" />
                   <div className="grow">
-                    <div className="ellipsis">{c.name}</div>
+                    <div className="ellipsis">
+                      {c.name} <ShareTag doc={doc} share={c.share} />
+                    </div>
                     <div className="faint ellipsis">
                       {what}
                       {has && ` · ${has}`}
@@ -320,18 +340,20 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
                   <IconButton label={`Edit ${c.name}`} onClick={() => setEditing(c)}>
                     <Pencil size={15} />
                   </IconButton>
-                  <IconButton
-                    label={`Delete ${c.name}`}
-                    onClick={() =>
-                      remove(
-                        "credentials",
-                        c,
-                        n ? `${n} connections use it and will ask for a login instead.` : undefined,
-                      )
-                    }
-                  >
-                    <Trash2 size={15} />
-                  </IconButton>
+                  {mayEdit(doc, c.share) && (
+                    <IconButton
+                      label={`Delete ${c.name}`}
+                      onClick={() =>
+                        remove(
+                          "credentials",
+                          c,
+                          (n ? `${n} connections use it and will ask for a login instead.` : "") + forEveryone(doc, c),
+                        )
+                      }
+                    >
+                      <Trash2 size={15} />
+                    </IconButton>
+                  )}
                 </div>
               );
             })}
@@ -344,12 +366,14 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
           label={editing.id ? `Edit ${editing.name}` : "New credential"}
           initial={editing}
           collection="credentials"
+          locked={lockedIn(doc, editing)}
           onClose={() => setEditing(null)}
           valid={(c) => (c.name.trim() ? null : "Enter a name.")}
         >
           {(c, change) => (
             <>
               <TextField label="Name" autoFocus value={c.name} onChange={(name) => change({ name })} />
+              <ShareField doc={doc} value={c.share} onChange={(share) => change({ share })} />
               <Segmented
                 label="Where the login is kept"
                 value={c.source.type}
@@ -365,7 +389,7 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
                         ? { type, ...emptyLogin() }
                         : {
                             type,
-                            providerId: doc.providers[0]?.id ?? "",
+                            providerId: doc.providers.find((p) => !c.share || p.share === c.share)?.id ?? "",
                             secretId: "",
                             label: "",
                             username: "",
@@ -390,6 +414,7 @@ function Credentials({ doc, title }: { doc: Doc; title: Title }) {
               ) : (
                 <PamFields
                   doc={doc}
+                  share={c.share}
                   secret={c.source}
                   change={(patch) => change({ source: { ...c.source, ...patch } as Credential["source"] })}
                 />
@@ -430,7 +455,9 @@ function Providers({ doc, title }: { doc: Doc; title: Title }) {
             <div key={p.id} className="list-row">
               <ShieldCheck size={16} className="icon" />
               <div className="grow">
-                <div className="ellipsis">{p.name}</div>
+                <div className="ellipsis">
+                  {p.name} <ShareTag doc={doc} share={p.share} />
+                </div>
                 <div className="faint ellipsis">
                   {PROVIDERS[p.kind].label}
                   {p.url && ` · ${p.url}`}
@@ -442,18 +469,20 @@ function Providers({ doc, title }: { doc: Doc; title: Title }) {
               <IconButton label={`Edit ${p.name}`} onClick={() => setEditing(p)}>
                 <Pencil size={15} />
               </IconButton>
-              <IconButton
-                label={`Delete ${p.name}`}
-                onClick={() =>
-                  remove(
-                    "providers",
-                    p,
-                    "Connections that take their login from it will fail until you choose another one.",
-                  )
-                }
-              >
-                <Trash2 size={15} />
-              </IconButton>
+              {mayEdit(doc, p.share) && (
+                <IconButton
+                  label={`Delete ${p.name}`}
+                  onClick={() =>
+                    remove(
+                      "providers",
+                      p,
+                      `Connections that take their login from it will fail until you choose another one.${forEveryone(doc, p)}`,
+                    )
+                  }
+                >
+                  <Trash2 size={15} />
+                </IconButton>
+              )}
             </div>
           ))}
         </div>
@@ -467,6 +496,7 @@ function Providers({ doc, title }: { doc: Doc; title: Title }) {
           label={editing.id ? `Edit ${editing.name}` : "Add a provider"}
           initial={editing}
           collection="providers"
+          locked={editing.ownLogin ? undefined : lockedIn(doc, editing)}
           onClose={() => setEditing(null)}
           valid={(p) =>
             !p.name.trim()
@@ -476,7 +506,30 @@ function Providers({ doc, title }: { doc: Doc; title: Title }) {
                 : null
           }
         >
-          {(p, change) => <ProviderFields provider={p} change={change} fresh={!editing.id} />}
+          {(p, change) => (
+            <>
+              {lockedIn(doc, editing) && (
+                <p className="note">
+                  Enter your own account here. It stays in your vault. The rest belongs to {lockedIn(doc, editing)}, and
+                  you may not change it.
+                </p>
+              )}
+              <ProviderFields provider={p} change={change} fresh={!editing.id} />
+              <ShareField
+                doc={doc}
+                value={p.share}
+                onChange={(share) => change({ share, ownLogin: !!share && (p.share ? p.ownLogin : true) })}
+              />
+              {p.share && (
+                <Switch
+                  label="Everyone signs in with their own account"
+                  hint="Your account then stays in your vault. Otherwise everyone uses the one that is entered here."
+                  checked={p.ownLogin}
+                  onChange={(ownLogin) => change({ ownLogin })}
+                />
+              )}
+            </>
+          )}
         </ItemSheet>
       )}
     </>
@@ -664,7 +717,7 @@ function ProviderFields({
 
 function Snippets({ doc, title }: { doc: Doc; title: Title }) {
   const [editing, setEditing] = useState<Snippet | null>(null);
-  const blank: Snippet = { id: "", name: "", body: "", tags: [], sendEnter: true, updatedAt: 0 };
+  const blank: Snippet = { id: "", name: "", body: "", tags: [], sendEnter: true, share: null, updatedAt: 0 };
   return (
     <>
       {title(
@@ -681,15 +734,22 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
             <div key={s.id} className="list-row">
               <ClipboardList size={16} className="icon" />
               <div className="grow">
-                <div className="ellipsis">{s.name}</div>
+                <div className="ellipsis">
+                  {s.name} <ShareTag doc={doc} share={s.share} />
+                </div>
                 <div className="faint ellipsis mono">{s.body}</div>
               </div>
               <IconButton label={`Edit ${s.name}`} onClick={() => setEditing(s)}>
                 <Pencil size={15} />
               </IconButton>
-              <IconButton label={`Delete ${s.name}`} onClick={() => remove("snippets", s)}>
-                <Trash2 size={15} />
-              </IconButton>
+              {mayEdit(doc, s.share) && (
+                <IconButton
+                  label={`Delete ${s.name}`}
+                  onClick={() => remove("snippets", s, forEveryone(doc, s).trim() || undefined)}
+                >
+                  <Trash2 size={15} />
+                </IconButton>
+              )}
             </div>
           ))}
         </div>
@@ -701,6 +761,7 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
           label={editing.id ? `Edit ${editing.name}` : "New snippet"}
           initial={editing}
           collection="snippets"
+          locked={lockedIn(doc, editing)}
           onClose={() => setEditing(null)}
           valid={(s) => (!s.name.trim() ? "Enter a name." : !s.body ? "Enter the text to send." : null)}
         >
@@ -713,6 +774,7 @@ function Snippets({ doc, title }: { doc: Doc; title: Title }) {
                 checked={s.sendEnter}
                 onChange={(sendEnter) => change({ sendEnter })}
               />
+              <ShareField doc={doc} value={s.share} onChange={(share) => change({ share })} />
             </>
           )}
         </ItemSheet>

@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { call, errorOf, inApp, listenToEngine } from "./bridge";
 import { type Layout, type Side, split, viewsIn, without } from "./layout";
 import { newNode, newPlatform, PLATFORMS, PROTOCOLS } from "./model";
+import { mayEdit, shareAt } from "./shares";
 import type {
   Doc,
   Node,
@@ -11,6 +12,7 @@ import type {
   Power,
   Protocol,
   Settings,
+  ShareState,
   Status,
   Transfer,
   UiSettings,
@@ -48,6 +50,7 @@ export type Question = {
   resolve: (answer: string | null) => void;
 };
 export type Section =
+  | "shares"
   | "credentials"
   | "providers"
   | "snippets"
@@ -101,6 +104,10 @@ type State = {
   power: Record<string, Power>;
   /** Platforms that are being asked right now. */
   asking: string[];
+  /** How the shared vaults are doing. */
+  shares: Record<string, ShareState>;
+  /** The dialog for sharing something, and the folder it was opened for. */
+  sharing: { folder: Node | null } | null;
 };
 
 export const useStore = create<State>(() => ({
@@ -123,6 +130,8 @@ export const useStore = create<State>(() => ({
   reach: {},
   power: {},
   asking: [],
+  shares: {},
+  sharing: null,
 }));
 
 const { getState: get, setState: set } = useStore;
@@ -192,6 +201,8 @@ export async function start() {
           filter: "",
           power: {},
           asking: [],
+          shares: {},
+          sharing: null,
         }));
         break;
       case "prompt":
@@ -202,6 +213,20 @@ export async function start() {
         break;
       case "platform":
         set((s) => ({ power: { ...s.power, ...payload.power } }));
+        break;
+      case "share": {
+        const { [payload.id as string]: before, ...others } = get().shares;
+        set({ shares: payload.state === "ended" ? others : { ...others, [payload.id]: payload } });
+        const known = new Set(before?.requests?.map((r) => r.id));
+        for (const r of (payload as ShareState).requests ?? [])
+          if (!known.has(r.id)) toast(`${r.name} would like to join ${shareName(payload.id)}.`);
+        break;
+      }
+      case "share-lost":
+        toast(`${payload.name} is no longer shared with you, so its entries are gone from here.`, "bad");
+        break;
+      case "share-kept":
+        toast(`Someone else changed the same thing. What you had is still there as ${payload.name}.`);
         break;
       case "transfer":
         set((s) => {
@@ -217,8 +242,18 @@ export async function start() {
   });
   const settings = await call<Settings>("settings.get");
   set({ settings: { ...settings, ui: { ...UI_DEFAULTS, ...settings.ui } }, status: await call<Status>("app.status") });
-  if (get().status?.unlocked) await refresh();
+  if (get().status?.unlocked) await Promise.all([refresh(), loadShares()]);
 }
+
+async function loadShares() {
+  const states = await call<ShareState[]>("share.states").catch(() => []);
+  set({ shares: Object.fromEntries(states.map((s) => [s.id, s])) });
+}
+
+export const shareName = (id: string) =>
+  get().doc?.nodes.find((n) => n.id === id)?.name ??
+  get().doc?.shares.find((s) => s.id === id)?.name ??
+  "a shared vault";
 
 let refreshing: Promise<void> | null = null;
 let again = false;
@@ -246,7 +281,7 @@ export function refresh(): Promise<void> {
 
 export async function reloadStatus() {
   set({ status: await call<Status>("app.status") });
-  if (get().status?.unlocked) await refresh();
+  if (get().status?.unlocked) await Promise.all([refresh(), loadShares()]);
 }
 
 export async function patchSettings(patch: Partial<Omit<Settings, "ui">> & { ui?: Partial<UiSettings> }) {
@@ -507,14 +542,40 @@ export async function removeNodes(ids: string[]) {
     return;
   }
   const folder = nodes.some((n) => n.kind === "folder");
+  const shared = nodes.find((n) => n.share)?.share;
   const title = nodes.length === 1 ? `Delete ${nodes[0].name}?` : `Delete ${nodes.length} entries?`;
-  const message = `${folder ? "Everything inside goes too. " : ""}You can get it back from a vault backup.`;
+  const message = `${folder ? "Everything inside goes too. " : ""}${
+    shared ? `This is for everyone in ${shareName(shared)}.` : "You can get it back from a vault backup."
+  }`;
   if ((await ask({ title, message, confirm: "Delete", danger: true })) === null) return;
   await deleteItems(
     "nodes",
     nodes.map((n) => n.id),
   );
   set((s) => ({ selection: s.selection.filter((id) => !ids.includes(id)) }));
+}
+
+/** Moving something into or out of a shared vault concerns others, so it is said before it happens. */
+export async function moveNodes(ids: string[], parent: string | null, order: number) {
+  const { doc } = get();
+  if (!doc) return;
+  const moving = doc.nodes.filter((n) => ids.includes(n.id) && n.share !== n.id);
+  const target = shareAt(doc, parent);
+  const from = moving.find((n) => n.share && n.share !== target)?.share;
+  const joins = target && moving.some((n) => n.share !== target);
+  const what = moving.length === 1 ? moving[0].name : `${moving.length} entries`;
+  // Without the right to do it, the engine says so by itself.
+  if ((from || joins) && mayEdit(doc, target) && mayEdit(doc, from ?? null)) {
+    const message = [
+      joins &&
+        `Everyone in ${shareName(target)} will have it. Passwords that are saved right in an entry become readable for them. Your saved credentials stay yours.`,
+      from && `It disappears for everyone else in ${shareName(from)}.`,
+    ];
+    const title = joins ? `Share ${what}?` : `Take ${what} out of ${from && shareName(from)}?`;
+    const confirm = joins ? "Share" : "Take out";
+    if ((await ask({ title, message: message.filter(Boolean).join(" "), confirm })) === null) return;
+  }
+  await attempt(() => call("node.move", { ids, parent, order }));
 }
 
 // Platforms

@@ -1,5 +1,8 @@
 //! Everything a vault holds. Field names are camelCase in JSON and shared with the UI.
 
+use std::collections::BTreeMap;
+
+use postern_share::{Role, Roster, Signed};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -25,6 +28,63 @@ pub struct Document {
     pub snippets: Vec<Snippet>,
     pub known_hosts: Vec<KnownHost>,
     pub history: Vec<HistoryEntry>,
+    pub shares: Vec<Share>,
+}
+
+/// A vault that is shared with others through a server. Its entries live in this document like all others
+/// and carry its id in their field `share`. The folder at its top has the same id as the shared vault.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Share {
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    /// Who created it. Known from the invite, and the beginning of all trust in the member list.
+    pub root: String,
+    /// Our own id in it, and the seed of the keys behind that id.
+    pub me: String,
+    pub seed: Secret,
+    /// An owner still has to say yes.
+    pub waiting: bool,
+    /// The keys of all epochs so far.
+    pub keys: BTreeMap<u32, Secret>,
+    pub roster: Roster,
+    /// How far the changes on the server were read.
+    pub seq: u64,
+    pub synced: BTreeMap<String, Synced>,
+    /// The run of the server, and the version of the app, for which everything was compared last.
+    pub run: String,
+    /// The latest entries of the member list, for a server that lost them.
+    pub log: Vec<Signed>,
+    /// The seeds of invites that were made here, to show their codes again.
+    pub invites: BTreeMap<String, Secret>,
+}
+
+impl Share {
+    pub fn role(&self) -> Option<Role> {
+        self.roster.role(&self.me)
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.role() >= Some(Role::Editor)
+    }
+}
+
+/// The state of an entry that this vault and the server agree on.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Synced {
+    pub version: u64,
+    pub epoch: u32,
+    /// Tells apart two entries with the same version.
+    pub sig: String,
+    /// The entry as text, to find out later who changed what. Empty after it was deleted.
+    pub base: Secret,
+    /// The same as it came from the server, if a newer app wrote something into it that this one does not
+    /// know. Empty otherwise.
+    pub raw: Secret,
+    pub by: String,
+    pub at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,10 +157,24 @@ pub struct Node {
     pub platform: Option<Platform>,
     /// Set on the entries inside such a folder.
     pub remote: Option<Remote>,
+    /// The shared vault this belongs to.
+    pub share: Option<String>,
+    /// In a shared vault: a login that only we use, instead of the one that everyone sees.
+    pub own_auth: Option<Auth>,
     pub updated_at: i64,
 }
 
 impl Node {
+    /// The login that counts here: our own, or else the one of the entry.
+    pub fn login(&self) -> &Auth {
+        self.own_auth.as_ref().unwrap_or(&self.auth)
+    }
+
+    /// The folder at the top of a shared vault.
+    pub fn is_share_root(&self) -> bool {
+        self.share.as_ref() == Some(&self.id)
+    }
+
     pub fn port_or_default(&self) -> u16 {
         self.port.or(self.protocol.default_port()).unwrap_or(0)
     }
@@ -136,12 +210,20 @@ pub struct Platform {
     /// The login for the system itself. The login of the folder is for the machines in it, so that the
     /// administrator's password of a hypervisor never goes to a guest.
     pub auth: Auth,
+    /// In a shared vault: a login that only we use.
+    pub own_auth: Option<Auth>,
     /// Proxmox: the login is an API token, `user@realm!name` and its secret.
     pub api_token: bool,
     /// Allow http, where anyone on the way can read the password.
     pub insecure: bool,
     /// Look for changes after unlocking and every few minutes, as long as that needs no questions.
     pub auto_refresh: bool,
+}
+
+impl Platform {
+    pub fn login(&self) -> &Auth {
+        self.own_auth.as_ref().unwrap_or(&self.auth)
+    }
 }
 
 /// What an entry is on the platform it came from, and what the platform last said about it. A value that
@@ -185,6 +267,17 @@ pub enum Auth {
     },
 }
 
+impl Auth {
+    /// The same person without the password, for when it is not sure any more where that would go.
+    pub fn without_secrets(&self) -> Auth {
+        match self {
+            Auth::Inline { login } => Auth::Prompt { username: login.username.clone() },
+            Auth::Saved { .. } | Auth::Pam { .. } => Auth::Prompt { username: String::new() },
+            other => other.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Login {
@@ -218,6 +311,8 @@ pub struct Credential {
     pub name: String,
     pub notes: String,
     pub source: CredentialSource,
+    /// The shared vault this belongs to.
+    pub share: Option<String>,
     pub updated_at: i64,
 }
 
@@ -465,6 +560,10 @@ pub struct Provider {
     pub ca_pem: String,
     /// Give checked-out secrets back when the session ends.
     pub auto_check_in: bool,
+    /// The shared vault this belongs to.
+    pub share: Option<String>,
+    /// In a shared vault: everyone signs in with their own account, which stays in their own vault.
+    pub own_login: bool,
     pub updated_at: i64,
 }
 
@@ -476,6 +575,8 @@ pub struct Snippet {
     pub body: String,
     pub tags: Vec<String>,
     pub send_enter: bool,
+    /// The shared vault this belongs to.
+    pub share: Option<String>,
     pub updated_at: i64,
 }
 

@@ -13,6 +13,7 @@ pub mod platform;
 pub mod prompt;
 pub mod secret;
 pub mod session;
+pub mod share;
 pub mod state;
 pub mod totp;
 pub mod vault;

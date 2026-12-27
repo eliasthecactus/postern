@@ -25,6 +25,7 @@ import { Home } from "./panels/Home";
 import { LockScreen } from "./panels/LockScreen";
 import { Palette } from "./panels/Palette";
 import { SettingsPage } from "./panels/Settings";
+import { NewShare } from "./panels/Shares";
 import { Sidebar } from "./panels/Sidebar";
 import { Tabs } from "./panels/Tabs";
 import { StatusBar, Workspace } from "./panels/Workspace";
@@ -188,8 +189,12 @@ export function App() {
       <Transfers />
       <Toasts />
       <MenuHost />
-      <Boundary what="This dialog" onReset={() => setStore({ editing: null, palette: null, question: null })}>
+      <Boundary
+        what="This dialog"
+        onReset={() => setStore({ editing: null, palette: null, question: null, sharing: null })}
+      >
         <Editor />
+        <NewShare />
         <Palette />
         <Prompts />
         <Ask />
