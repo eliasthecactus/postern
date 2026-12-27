@@ -1438,6 +1438,18 @@ dialog::backdrop {
 .story .list-row {
   min-height: 36px;
 }
+.notes {
+  color: var(--muted);
+}
+.notes h3 {
+  margin: 12px 0 4px;
+  color: var(--text);
+  font-size: 13px;
+}
+.notes li {
+  margin-left: 18px;
+  line-height: 1.6;
+}
 .share-head {
   display: flex;
   align-items: center;

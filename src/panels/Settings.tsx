@@ -1336,6 +1336,20 @@ function VaultFile({ title }: { title: Title }) {
   );
 }
 
+/** The changelog of a version, which uses only headings and lists. */
+const Notes = ({ text }: { text: string }) => (
+  <div className="notes selectable">
+    {text
+      .replaceAll("**", "")
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => {
+        const [, mark, rest] = /^(#+|-) +(.*)$/.exec(line) ?? [null, "", line];
+        return mark === "-" ? <li key={line}>{rest}</li> : mark ? <h3 key={line}>{rest}</h3> : <p key={line}>{rest}</p>;
+      })}
+  </div>
+);
+
 function Updates({ title }: { title: Title }) {
   const ui = useUi();
   const version = useStore((s) => s.status?.version);
@@ -1349,11 +1363,7 @@ function Updates({ title }: { title: Title }) {
       {found && (
         <div className="stack">
           <h2>Version {found.version} is ready</h2>
-          {found.body && (
-            <p className="muted selectable" style={{ whiteSpace: "pre-wrap" }}>
-              {found.body}
-            </p>
-          )}
+          {found.body && <Notes text={found.body} />}
           {phase === "loading" && (
             <div className="meter" role="progressbar" aria-label="Download" aria-valuenow={Math.round(progress * 100)}>
               <div style={{ width: `${progress * 100}%` }} />

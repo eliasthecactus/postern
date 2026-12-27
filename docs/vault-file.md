@@ -39,7 +39,7 @@ A JSON file with a readable header and an encrypted body.
 
 | Field | Content |
 |---|---|
-| `format`, `version` | `postern-vault`, `1` |
+| `format`, `version` | `postern-vault`, `1`. With shared vaults or platforms it is `2`, and Postern 0.1 does not open it. |
 | `id`, `revision`, `savedAt` | Which vault, and which version of it |
 | `kdf` | Argon2id with its cost and salt |
 | `key` | The data key, encrypted with your master password |

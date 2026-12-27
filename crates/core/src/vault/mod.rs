@@ -19,7 +19,8 @@ use crate::{
 };
 
 const FORMAT: &str = "postern-vault";
-const VERSION: u32 = 1;
+/// The newest version that this app understands, see [`version_for`].
+const VERSION: u32 = 2;
 const BACKUPS_KEPT: usize = 20;
 const BACKUP_INTERVAL: i64 = 3600;
 pub const MIN_PASSWORD: usize = 10;
@@ -44,15 +45,19 @@ impl VaultFile {
         if file.format != FORMAT {
             return Err(Error::BadVault("unknown format".into()));
         }
-        if file.version > VERSION {
+        Ok(file)
+    }
+
+    fn supported(self) -> Result<Self> {
+        if self.version > VERSION {
             return Err(Error::BadVault("it was saved by a newer version of Postern".into()));
         }
-        Ok(file)
+        Ok(self)
     }
 
     fn key_aad(id: &str, kdf: &Kdf) -> Vec<u8> {
         format!(
-            "{FORMAT}|{VERSION}|key|{id}|{}|{}|{}|{}|{}",
+            "{FORMAT}|1|key|{id}|{}|{}|{}|{}|{}",
             kdf.algorithm, kdf.memory_kib, kdf.iterations, kdf.parallelism, kdf.salt
         )
         .into_bytes()
@@ -60,21 +65,28 @@ impl VaultFile {
 
     /// The contents vouch for the whole header. Someone who can write the file but does not know the key cannot
     /// slip in a cheaper key derivation or a damaged key.
-    fn payload_aad(id: &str, revision: u64, kdf: &Kdf, key: &Sealed) -> Vec<u8> {
+    fn payload_aad(version: u32, id: &str, revision: u64, kdf: &Kdf, key: &Sealed) -> Vec<u8> {
         let mut header = Sha256::new();
         header.update(Self::key_aad(id, kdf));
         header.update(format!("|{}|{}", key.nonce, key.data));
         let header: String = header.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        format!("{FORMAT}|{VERSION}|payload|{id}|{revision}|{header}").into_bytes()
+        format!("{FORMAT}|{version}|payload|{id}|{revision}|{header}").into_bytes()
     }
 
     fn decrypt(&self, key: &Key) -> Result<Option<Document>> {
-        let aad = Self::payload_aad(&self.id, self.revision, &self.kdf, &self.key);
+        let aad = Self::payload_aad(self.version, &self.id, self.revision, &self.kdf, &self.key);
         let Some(plain) = crypto::open(key, &self.payload, &aad)? else {
             return Ok(None);
         };
         serde_json::from_slice(&plain).map(Some).map_err(|_| Error::BadVault("unreadable contents".into()))
     }
+}
+
+/// The oldest version of the format that can hold this. An app that does not know a feature would drop it when
+/// it saves, so it must not open the file. Vaults without the feature stay open to it.
+fn version_for(doc: &Document) -> u32 {
+    // Since 0.2.0: shared vaults and platforms.
+    if doc.shares.is_empty() && doc.nodes.iter().all(|n| n.platform.is_none()) { 1 } else { 2 }
 }
 
 /// Where a change comes from. Our own changes to shared entries need the right to make them.
@@ -119,7 +131,7 @@ impl Vault {
     }
 
     pub fn unlock(path: &Path, password: &str) -> Result<Self> {
-        let file = VaultFile::read(path)?;
+        let file = VaultFile::read(path)?.supported()?;
         let kek = file.kdf.derive(password)?;
         let plain =
             crypto::open(&kek, &file.key, &VaultFile::key_aad(&file.id, &file.kdf))?.ok_or(Error::WrongPassword)?;
@@ -129,7 +141,7 @@ impl Vault {
 
     /// Opens with the data key itself, as kept in the operating system's keychain.
     pub fn unlock_with_key(path: &Path, key: Key) -> Result<Self> {
-        let file = VaultFile::read(path)?;
+        let file = VaultFile::read(path)?.supported()?;
         Self::open_file(path, file, key)?.ok_or(Error::WrongPassword)
     }
 
@@ -196,6 +208,8 @@ impl Vault {
         if file.revision <= self.revision {
             return Ok(false);
         }
+        // Saving over it would lose what we do not understand.
+        let file = file.supported()?;
         self.doc = file.decrypt(&self.key)?.ok_or(Error::Locked)?;
         self.revision = file.revision;
         self.kdf = file.kdf;
@@ -227,11 +241,11 @@ impl Vault {
     }
 
     fn write(&mut self) -> Result<()> {
-        let revision = self.revision + 1;
+        let (version, revision) = (version_for(&self.doc), self.revision + 1);
         let plain = Zeroizing::new(serde_json::to_vec(&self.doc)?);
         let file = VaultFile {
             format: FORMAT.into(),
-            version: VERSION,
+            version,
             id: self.id.clone(),
             revision,
             saved_at: now(),
@@ -240,7 +254,7 @@ impl Vault {
             payload: crypto::seal(
                 &self.key,
                 &plain,
-                &VaultFile::payload_aad(&self.id, revision, &self.kdf, &self.wrapped),
+                &VaultFile::payload_aad(version, &self.id, revision, &self.kdf, &self.wrapped),
             )?,
         };
         self.back_up()?;
@@ -369,6 +383,37 @@ mod tests {
         let file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["kdf"]["memoryKib"], 128 * 1024, "a new password always gets the full cost");
         assert_eq!(Vault::unlock(&path, "another password").unwrap().doc.name, "from the other device");
+    }
+
+    #[test]
+    fn older_apps_stay_away_from_what_they_would_lose() {
+        let (_dir, path, mut vault) = fresh();
+        assert_eq!(VaultFile::read(&path).unwrap().version, 1);
+        let platform = Some(crate::model::Platform::default());
+        vault
+            .mutate(|d| {
+                d.nodes.push(Node { platform, ..node("proxmox") });
+                Ok(())
+            })
+            .unwrap();
+        let mut file = VaultFile::read(&path).unwrap();
+        assert_eq!(file.version, 2);
+        Vault::unlock(&path, PASSWORD).unwrap();
+        // The number cannot be lowered from outside.
+        file.version = 1;
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(Vault::unlock(&path, PASSWORD).is_err());
+        // The same goes for us and whatever comes later, even with the vault open.
+        (file.version, file.revision) = (VERSION + 1, file.revision + 1);
+        let newer = serde_json::to_vec(&file).unwrap();
+        fs::write(&path, &newer).unwrap();
+        let result = vault.mutate(|d| {
+            d.nodes.clear();
+            Ok(())
+        });
+        assert!(result.unwrap_err().to_string().contains("newer version"));
+        assert_eq!(fs::read(&path).unwrap(), newer);
+        assert_eq!(vault.doc.nodes.len(), 1);
     }
 
     #[test]
