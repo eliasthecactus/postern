@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { call, errorOf, inApp, listenToEngine } from "./bridge";
 import { type Layout, type Side, split, viewsIn, without } from "./layout";
+import { merge } from "./merge";
 import { newNode, newPlatform, PLATFORMS, PROTOCOLS } from "./model";
 import { mayEdit, shareAt } from "./shares";
 import type {
@@ -42,6 +43,7 @@ export type View = {
 export type Tab = { id: string; layout: Layout; focus: string };
 export type Toast = { id: number; tone: "info" | "ok" | "bad"; text: string };
 export type Question = {
+  id: number;
   title: string;
   message?: string;
   confirm: string;
@@ -172,11 +174,12 @@ export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined>
   }
 }
 
+let nextQuestion = 1;
 /** Resolves to `null` when cancelled, and to the typed text (or an empty string) when confirmed. */
-export const ask = (question: Omit<Question, "resolve">) =>
+export const ask = (question: Omit<Question, "id" | "resolve">) =>
   new Promise<string | null>((resolve) => {
     get().question?.resolve(null);
-    set({ question: { ...question, resolve } });
+    set({ question: { ...question, id: nextQuestion++, resolve } });
   });
 
 // Vault and settings
@@ -220,6 +223,8 @@ export async function start() {
         const known = new Set(before?.requests?.map((r) => r.id));
         for (const r of (payload as ShareState).requests ?? [])
           if (!known.has(r.id)) toast(`${r.name} would like to join ${shareName(payload.id)}.`);
+        const { stuck } = payload as ShareState;
+        if (stuck && stuck !== before?.stuck) toast(`${shareName(payload.id)}: ${stuck}`, "bad");
         break;
       }
       case "share-lost":
@@ -227,6 +232,14 @@ export async function start() {
         break;
       case "share-kept":
         toast(`Someone else changed the same thing. What you had is still there as ${payload.name}.`);
+        break;
+      case "share-undone":
+        toast(
+          `You can only use ${payload.name} now, not change it.${
+            payload.folder ? ` What you had changed there is in the folder ${payload.folder}.` : ""
+          }`,
+          "bad",
+        );
         break;
       case "transfer":
         set((s) => {
@@ -305,7 +318,14 @@ export function reveal(parent: string | null) {
     void patchSettings({ ui: { collapsed: collapsed.filter((id) => !around.has(id)) } });
 }
 
-export const saveItem = (collection: string, item: object) => call<string>("item.save", { collection, item });
+type Kept = "nodes" | "credentials" | "providers" | "snippets";
+/** What someone changed since they saw `base`, on top of how the item is now. */
+export function onTop<T extends { id: string }>(collection: Kept, item: T, base: T): T {
+  const now = (get().doc?.[collection] as { id: string }[] | undefined)?.find((i) => i.id === item.id);
+  return now ? merge(base, item, { ...base, ...now }) : item;
+}
+
+export const saveItem = (collection: Kept, item: object) => call<string>("item.save", { collection, item });
 
 export async function deleteItems(collection: string, ids: string[]) {
   await attempt(() => call("item.delete", { collection, ids }));
@@ -565,7 +585,8 @@ export async function moveNodes(ids: string[], parent: string | null, order: num
   const moving = doc.nodes.filter((n) => ids.includes(n.id) && n.share !== n.id);
   const target = shareAt(doc, parent);
   const from = moving.find((n) => n.share && n.share !== target)?.share;
-  const joins = target && moving.some((n) => n.share !== target);
+  // Machines of a platform are everyone's own list, wherever they are.
+  const joins = target && moving.some((n) => n.share !== target && !n.remote);
   const what = moving.length === 1 ? moving[0].name : `${moving.length} entries`;
   // Without the right to do it, the engine says so by itself.
   if ((from || joins) && mayEdit(doc, target) && mayEdit(doc, from ?? null)) {

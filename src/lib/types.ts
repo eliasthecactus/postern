@@ -207,6 +207,8 @@ export type ShareState = {
   id: string;
   state: "connecting" | "online" | "offline" | "waiting" | "refused" | "problem" | "ended";
   message?: string;
+  /** What could not be sent, and why. Everything else went through. */
+  stuck?: string;
   requests?: JoinRequest[];
 };
 
@@ -260,7 +262,7 @@ export type Settings = {
 export type PromptField = { name: string; label: string; secret: boolean; value: string; optional: boolean };
 export type Prompt =
   | { type: "fields"; title: string; message: string; fields: PromptField[] }
-  | { type: "confirm"; title: string; message: string; detail: string }
+  | { type: "confirm"; title: string; message: string; detail: string; confirm: string }
   | {
       type: "identity";
       scheme: string;

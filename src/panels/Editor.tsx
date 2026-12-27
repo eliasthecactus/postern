@@ -15,7 +15,18 @@ import {
 } from "../lib/model";
 import { pickFile } from "../lib/platform";
 import { isShareRoot, mayEdit, nameOf, shareAt } from "../lib/shares";
-import { attempt, edit, open, platformOf, refreshPlatform, reveal, saveItem, setStore, useStore } from "../lib/store";
+import {
+  attempt,
+  edit,
+  onTop,
+  open,
+  platformOf,
+  refreshPlatform,
+  reveal,
+  saveItem,
+  setStore,
+  useStore,
+} from "../lib/store";
 import { SCHEMES } from "../lib/themes";
 import { descendants, orderAt, pathOf } from "../lib/tree";
 import type { Auth, Doc, Forward, Login, Node, PamRef, Platform, Protocol, SecretSummary, Via } from "../lib/types";
@@ -45,10 +56,8 @@ export function Editor() {
 
 function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
   // Older vaults may lack fields that were added later.
-  const [node, setNode] = useState<Node>(() => ({
-    ...newNode(initial.kind, initial.parent, initial.protocol),
-    ...initial,
-  }));
+  const [base] = useState<Node>(() => ({ ...newNode(initial.kind, initial.parent, initial.protocol), ...initial }));
+  const [node, setNode] = useState(base);
   const [section, setSection] = useState<Section>("general");
   const [error, setError] = useState("");
   const change: Change<Node> = (patch) => setNode((n) => ({ ...n, ...patch }));
@@ -91,11 +100,12 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
         ? node.order
         : orderAt(doc.nodes, node.parent, null, true, new Set([node.id]));
     try {
-      const id = await saveItem("nodes", { ...node, name, host: node.host.trim(), order });
+      const item = onTop("nodes", { ...node, name, host: node.host.trim(), order }, base);
+      const id = await saveItem("nodes", item);
       edit(null);
       setStore({ selection: [id] });
-      reveal(node.parent);
-      if (connect) open({ ...node, id, name, host: node.host.trim() });
+      reveal(item.parent);
+      if (connect) open({ ...item, id });
       if (node.platform && JSON.stringify(node.platform) !== JSON.stringify(initial.id && initial.platform))
         void refreshPlatform(id);
     } catch (e) {
@@ -646,7 +656,8 @@ function Access(props: AccessProps) {
       {own ? (
         <>
           <p className="hint">
-            It stays in your vault. The others do not see it, and it is asked again if the address changes.
+            It stays in your vault, and the others do not see it. If someone changes where it goes, Postern asks you
+            first.
           </p>
           <LoginChoice
             {...props}

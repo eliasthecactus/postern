@@ -9,8 +9,9 @@ export function childrenByParent(nodes: Node[]): Map<string | null, Node[]> {
   const known = new Set(nodes.map((n) => n.id));
   const map = new Map<string | null, Node[]>();
   for (const node of nodes) {
-    // An entry whose folder is gone still has to be reachable.
-    const parent = node.parent && known.has(node.parent) ? node.parent : null;
+    // An entry whose folder is gone still has to be reachable, and in a shared vault it stays in there.
+    const home = node.share !== node.id && node.share && known.has(node.share) ? node.share : null;
+    const parent = node.parent && known.has(node.parent) ? node.parent : node.parent && home;
     const list = map.get(parent);
     if (list) list.push(node);
     else map.set(parent, [node]);

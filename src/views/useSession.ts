@@ -91,5 +91,13 @@ export function useSession(view: View, handlers: Handlers) {
 
   const send = useCallback((bytes: Uint8Array<ArrayBuffer>) => link.current?.send(bytes), []);
   const session = useCallback(() => link.current?.id ?? null, []);
-  return { send, session };
+  /** Ends the session from this side. */
+  const end = useCallback(
+    (state: "closed" | "failed", message = "") => {
+      link.current?.close();
+      patchView(id, { state, message, code: "", session: null });
+    },
+    [id],
+  );
+  return { send, session, end };
 }

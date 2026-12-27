@@ -986,6 +986,9 @@ fieldset:disabled .textarea,
   gap: 12px;
   align-items: flex-start;
 }
+.overlay .card .field {
+  align-self: stretch;
+}
 .overlay .message {
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -1200,6 +1203,11 @@ dialog::backdrop {
   background: var(--bg-2);
   overflow-wrap: anywhere;
   line-height: 1.6;
+}
+.fingerprint.lines {
+  white-space: pre-wrap;
+  max-height: 40vh;
+  overflow: auto;
 }
 
 .menu {

@@ -144,6 +144,11 @@ function One({ doc, share }: { doc: Doc; share: Share }) {
           </Button>
         )}
       </div>
+      {state?.stuck && (
+        <p className="note" role="alert">
+          {state.stuck} Everything else is up to date.
+        </p>
+      )}
       {story && <Story steps={story} />}
       {share.waiting && (
         <p className="note">
@@ -355,8 +360,10 @@ function Form({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Closing would not stop what has begun, so it is not offered before there is an answer.
+  const close = () => !busy && onClose();
   return (
-    <Modal label={label} onClose={onClose}>
+    <Modal label={label} onClose={close}>
       <form
         className="dialog"
         style={{ width: 540 }}
@@ -388,7 +395,9 @@ function Form({
         </div>
         <div className="actions">
           <span className="grow" />
-          <Button onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={close}>
+            Cancel
+          </Button>
           <Button type="submit" tone="primary" disabled={busy}>
             {confirm}
           </Button>

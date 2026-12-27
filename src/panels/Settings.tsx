@@ -28,6 +28,7 @@ import {
   attempt,
   copyText,
   deleteItems,
+  onTop,
   open,
   patchSettings,
   reloadStatus,
@@ -196,21 +197,29 @@ type SheetProps<T> = {
   label: string;
   initial: T;
   onClose: () => void;
-  collection: string;
+  collection: Parameters<typeof saveItem>[0];
   valid: (item: T) => string | null;
   /** The shared vault it belongs to, if we may not change anything there. */
   locked?: string;
   children: (item: T, change: (patch: Partial<T>) => void) => ReactNode;
 };
 /** The frame every small editor shares. */
-function ItemSheet<T extends object>({ label, initial, onClose, collection, valid, locked, children }: SheetProps<T>) {
+function ItemSheet<T extends { id: string }>({
+  label,
+  initial,
+  onClose,
+  collection,
+  valid,
+  locked,
+  children,
+}: SheetProps<T>) {
   const [item, setItem] = useState(initial);
   const [error, setError] = useState("");
   const save = async () => {
     const problem = valid(item);
     if (problem) return setError(problem);
     try {
-      await saveItem(collection, item);
+      await saveItem(collection, onTop(collection, item, initial));
       onClose();
     } catch (e) {
       setError(errorOf(e).message);
