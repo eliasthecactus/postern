@@ -61,7 +61,7 @@ pub fn parse(args: impl IntoIterator<Item = String>, dir: &Path) -> Result<Parse
             continue;
         }
         if !options || !arg.starts_with('-') {
-            if out.address.replace(arg).is_some() {
+            if out.address.replace(without_password(&arg)).is_some() {
                 return Err("Give one address at a time.".into());
             }
             continue;
@@ -83,7 +83,8 @@ pub fn parse(args: impl IntoIterator<Item = String>, dir: &Path) -> Result<Parse
             "-h" | "--help" => return Ok(Parsed::Help),
             "-V" | "--version" => return Ok(Parsed::Version),
             "-o" | "--open" => out.open = Some(value()?),
-            "--vault" => out.vault = Some(dir.join(value()?)),
+            // Going through the components leaves out every "./".
+            "--vault" => out.vault = Some(dir.join(value()?).components().collect()),
             "--no-vault" => out.without_vault = true,
             "--files" => out.view = Some("sftp"),
             "--tunnels" => out.view = Some("tunnel"),
@@ -103,6 +104,18 @@ pub fn parse(args: impl IntoIterator<Item = String>, dir: &Path) -> Result<Parse
         return Err("Say what to connect to.".into());
     }
     Ok(Parsed::Do(out))
+}
+
+/// `ssh://alice:secret@web01` without the secret, which would be shown while the vault is locked.
+fn without_password(address: &str) -> String {
+    let (scheme, rest) = address.split_once("://").unwrap_or(("", address));
+    // In the address of a page, an "@" further back belongs to the path.
+    let web = matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https");
+    let end = if web { rest.find('/').unwrap_or(rest.len()) } else { rest.len() };
+    let Some(at) = rest[..end].rfind('@') else { return address.to_owned() };
+    let user = rest[..at].split(':').next().unwrap_or_default();
+    let start = &address[..address.len() - rest.len()];
+    format!("{start}{user}{}", &rest[at..])
 }
 
 #[cfg(test)]
@@ -129,9 +142,27 @@ mod tests {
         assert_eq!(wish("--open=web01").open.as_deref(), Some("web01"));
         assert_eq!(wish("-- -odd").address.as_deref(), Some("-odd"));
         assert!(wish("--no-vault ssh://web01").without_vault);
-        assert_eq!(wish("--vault team.postern").vault, Some(Path::new("/work").join("team.postern")));
+        for name in ["team.postern", "./team.postern"] {
+            let vault = wish(&format!("--vault {name}")).vault.unwrap();
+            assert_eq!(vault.as_os_str(), Path::new("/work").join("team.postern").as_os_str());
+        }
         assert_eq!(read("web01 --help"), Ok(Parsed::Help));
         assert_eq!(read("-V"), Ok(Parsed::Version));
+    }
+
+    #[test]
+    fn a_password_in_an_address_is_dropped() {
+        for (given, kept) in [
+            ("ssh://alice:secret@web01:2222", "ssh://alice@web01:2222"),
+            ("alice:se@c/ret@web01", "alice@web01"),
+            ("rdp://CORP\\bob@srv01", "rdp://CORP\\bob@srv01"),
+            ("web01:2222", "web01:2222"),
+            ("[fe80::1]:22", "[fe80::1]:22"),
+            ("https://alice:secret@nas.local/a", "https://alice@nas.local/a"),
+            ("https://nas.local/mail/a:b@c", "https://nas.local/mail/a:b@c"),
+        ] {
+            assert_eq!(wish(given).address.as_deref(), Some(kept));
+        }
     }
 
     #[test]

@@ -112,6 +112,10 @@ pub(crate) fn needs_a_vault() -> Error {
     Error::invalid("This needs a vault. Save what you have as one first.")
 }
 
+fn already_open() -> Error {
+    Error::invalid("Another vault is open already.")
+}
+
 fn foreign(what: &str) -> Error {
     Error::Invalid(format!("This entry of a shared vault refers to a {what} that is not part of the shared vault."))
 }
@@ -148,7 +152,15 @@ impl Core {
     }
 
     pub(crate) fn take_invocations(&self) -> Vec<Invocation> {
-        std::mem::take(&mut *self.invocations.lock().unwrap())
+        let mut taken = std::mem::take(&mut *self.invocations.lock().unwrap());
+        // The same file can be written in several ways. The window knows it by the one in the settings.
+        let current = self.vault_path();
+        for path in taken.iter_mut().filter_map(|i| i.vault.as_mut()) {
+            if current.canonicalize().is_ok_and(|c| path.canonicalize().is_ok_and(|p| p == c)) {
+                path.clone_from(&current);
+            }
+        }
+        taken
     }
 
     // Settings
@@ -198,6 +210,9 @@ impl Core {
     }
 
     pub fn create_vault(&self, path: Option<PathBuf>, name: &str, password: &str) -> Result<()> {
+        if self.is_unlocked() {
+            return Err(already_open());
+        }
         let path = path.unwrap_or_else(|| self.vault_path());
         let vault = Vault::create(&path, name, password)?;
         self.adopt(vault)
@@ -209,9 +224,6 @@ impl Core {
 
     /// Opens a vault that is never written down, to connect without having one.
     pub fn open_temporary(&self) -> Result<()> {
-        if self.is_unlocked() {
-            return Err(Error::invalid("A vault is open already."));
-        }
         self.adopt(Vault::temporary()?)
     }
 
@@ -228,6 +240,11 @@ impl Core {
         let path = vault.path().map(Path::to_owned);
         {
             let mut guard = self.vault.write().unwrap();
+            // Someone may answer the question for their finger when another vault has long been opened. That one
+            // stays, together with its sessions.
+            if let Some(open) = guard.as_ref() {
+                return if fingerprint(open) == fingerprint(&vault) { Ok(()) } else { Err(already_open()) };
+            }
             self.own(Some(fingerprint(&vault)));
             *guard = Some(vault);
         }

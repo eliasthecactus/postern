@@ -607,20 +607,6 @@ impl Core {
             "share.about" => {
                 let share = self.share(&id)?;
                 let item = share.synced.get(&text("item")?);
-                if params["debug"] == true {
-                    return Ok(json!(format!(
-                        "{:?} base={}",
-                        item.map(|i| (
-                            i.version,
-                            i.epoch,
-                            i.at,
-                            i.gap,
-                            i.sig.get(..6).map(str::to_owned),
-                            i.was.clone()
-                        )),
-                        item.map_or("", |i| i.base.expose())
-                    )));
-                }
                 Ok(item.map_or(
                     Value::Null,
                     |s| json!({ "by": share.roster.members.get(&s.by).map(|m| &m.name), "at": s.at }),

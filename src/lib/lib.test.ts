@@ -149,10 +149,12 @@ describe("sudo", () => {
       "[sudo] Passwort für demo: ",
       "[sudo] Mot de passe de demo : ",
       "[sudo] demo 的密码：",
-      "[sudo: authenticate] Password: ",
     ])
       expect(sudoAsks(line, "", "demo"), line).toBe("sure");
     expect(sudoAsks("[sudo] password for alice: ", "", "CORP\\alice")).toBe("sure");
+  });
+  test("a question that names nobody is only offered", () => {
+    expect(sudoAsks("[sudo: authenticate] Password: ", "", "demo")).toBe("maybe");
     expect(sudoAsks("Password:", "demo@mac ~ % sudo ls", "demo")).toBe("maybe");
   });
   test("other people and other programs are left alone", () => {

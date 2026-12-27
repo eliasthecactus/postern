@@ -19,7 +19,7 @@ Changing the master password creates a new key and encrypts everything again. Ol
 ## In the app
 
 - **The interface never gets your secrets.** It learns that a password is set, not what it is, unless you ask to see it.
-- **Locking** happens after 15 minutes, when you want, and wipes the key. Open sessions go on, but take no input and give out nothing that is stored. They belong to the locked vault: when another one is opened, they end.
+- **Locking** happens after 15 minutes, when you want, and wipes the key. Open sessions go on, but take no input and give out nothing that is stored. They belong to the locked vault: when another one is opened, they end. The same happens when the master password was changed on another computer in the meantime. [Without a vault](/guide/everyday#without-a-vault) there is no password, and so no lock.
 - **Copied passwords** leave the clipboard after 30 seconds, and are never offered to a remote desktop.
 - **Pasted text** loses its control characters, so nothing hidden in it can run by itself.
 - **Programs** in a connection start only after you agreed to that exact command.
@@ -48,7 +48,7 @@ Postern sees that `sudo` asks because the server prints the question. A server c
 
 **Type it right away** does not wait. Then a server that somebody took over can get the password of your login without your help, at the latest after your next command. It does get that password anyway when you sign in with it, but not when you use a key. The same goes for a server you reach from there with `ssh`, if your name is the same on it.
 
-To limit the damage, Postern types it only within 15 seconds after you pressed Enter, only for your own user name, and only once per command.
+To limit the damage, Postern types it only within 15 seconds after you pressed Enter, only when the question contains your own user name, and only once per command. Some versions of `sudo` name nobody, such as the one in newer Ubuntu. There it only offers.
 
 ## On the way to a server
 

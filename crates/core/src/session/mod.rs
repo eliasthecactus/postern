@@ -101,6 +101,10 @@ impl Session {
     }
 
     pub(crate) fn connected(&self, core: &Core, username: &str) {
+        // The vault may have been locked while the server was still thinking about the login.
+        if !core.is_unlocked() {
+            self.forget_password();
+        }
         let password = self.accepted_password().is_some() || core.has_password(&self.node);
         self.event(json!({ "type": "status", "state": "connected", "username": username, "password": password }));
         *self.history.lock().unwrap() = Some(core.record_start(&self.node, username));

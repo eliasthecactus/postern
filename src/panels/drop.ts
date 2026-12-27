@@ -69,9 +69,11 @@ async function put(dragged: Dragged, place: Place) {
       patchTab(active, { focus: place.pane });
       return open(dragged.node, { side: place.side });
     }
-    setStore({ active: getStore().tabs.at(-1)?.id ?? null });
+    // Some connections open in a program of their own, and then there is no tab to move.
+    const before = new Set(getStore().tabs.map((t) => t.id));
     await open(dragged.node);
-    if ("strip" in place && place.strip) moveTab(getStore().active!, place.strip);
+    const added = getStore().tabs.find((t) => !before.has(t.id));
+    if (added) moveTab(added.id, "strip" in place ? place.strip : null);
   } else if ("pane" in place) dock(dragged, place.pane, place.side);
   else if ("beside" in place) {
     if ("tab" in dragged) splitOff(dragged.tab, place.beside);

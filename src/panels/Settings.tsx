@@ -1238,21 +1238,27 @@ function Security({ settings, title }: { settings: SettingsType; title: Title })
   return (
     <>
       {title("Security")}
-      <SelectField
-        label="Lock after"
-        value={String(settings.autoLockMinutes)}
-        onChange={(v) => patchSettings({ autoLockMinutes: Number(v) })}
-        hint="Counts from your last key press or click. Sessions keep running behind the lock."
-        options={[
-          [1, "1 minute"],
-          [5, "5 minutes"],
-          [15, "15 minutes"],
-          [30, "30 minutes"],
-          [60, "1 hour"],
-          [240, "4 hours"],
-          [0, "Never"],
-        ].map(([v, label]) => ({ value: String(v), label: String(label) }))}
-      />
+      {status?.temporary ? (
+        <p className="note">
+          Without a vault there is no password, so Postern does not lock. Lock your computer when you leave it.
+        </p>
+      ) : (
+        <SelectField
+          label="Lock after"
+          value={String(settings.autoLockMinutes)}
+          onChange={(v) => patchSettings({ autoLockMinutes: Number(v) })}
+          hint="Counts from your last key press or click. Sessions keep running behind the lock."
+          options={[
+            [1, "1 minute"],
+            [5, "5 minutes"],
+            [15, "15 minutes"],
+            [30, "30 minutes"],
+            [60, "1 hour"],
+            [240, "4 hours"],
+            [0, "Never"],
+          ].map(([v, label]) => ({ value: String(v), label: String(label) }))}
+        />
+      )}
       <SelectField
         label="Clear copied passwords after"
         value={String(settings.clipboardClearSeconds)}

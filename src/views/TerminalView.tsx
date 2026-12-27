@@ -19,7 +19,9 @@ import {
   getStore,
   handles,
   patchView,
+  typePassword,
   ui,
+  useStore,
   useUi,
   type View,
 } from "../lib/store";
@@ -86,7 +88,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
   });
 
   // Created before the session effect of the same commit needs its size: this hook runs in a layout effect.
-  const offer = useRef(() => {});
+  const recheck = useRef(() => {});
   const created = useRef(false);
   if (!created.current) {
     created.current = true;
@@ -135,8 +137,9 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       return false;
     });
     const typing = new Typed();
-    // The line of the last question of `sudo`, to tell an answer from the next command.
-    let question = -1;
+    // The last question of `sudo`, to tell an answer from the next command. Its text and not its place, because
+    // tmux and a full buffer bring the next prompt to the same line.
+    let question = "";
     const cursor = () => {
       const { active } = terminal.buffer;
       const at = active.baseY + active.cursorY;
@@ -149,14 +152,14 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
           active.getLine(from + i)?.translateToString(from + i === to - 1),
         ).join("");
       const line = read(first, at) + (active.getLine(at)?.translateToString(false, 0, active.cursorX) ?? "");
-      return { at: first, line, before: above < 0 ? "" : read(above, first) };
+      return { line, before: above < 0 ? "" : read(above, first) };
     };
     const type = (text: string) => {
-      typing.add(text, cursor().at === question);
+      typing.add(text, question !== "" && cursor().line.startsWith(question));
       setAsking(null);
       send(encoder.encode(text));
     };
-    const typePassword = async (enter: boolean) => {
+    const answerWith = async (enter: boolean) => {
       const id = session();
       if (!id) return;
       typing.use();
@@ -165,23 +168,25 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       terminal.focus();
     };
     const look = (): Asks => {
-      const { at, line, before } = cursor();
+      const { line, before } = cursor();
       const asks = sudoAsks(line, before, getStore().views[view.id]?.username ?? "");
-      if (asks) question = at;
+      if (asks) question = line.trimEnd();
       return asks;
     };
-    const parsed = terminal.onWriteParsed(() => {
+    const check = () => {
       const { views, status } = getStore();
       const how = ui().sudo;
-      if (how === "off" || !views[view.id]?.password || !status?.unlocked) return;
+      if (how === "off" || !views[view.id]?.password || !status?.unlocked) return setAsking(null);
       const asks = look();
-      if (asks === "sure" && how === "type" && typing.fresh()) void typePassword(true);
+      if (asks === "sure" && how === "type" && typing.fresh()) void answerWith(true);
       else {
         // Not on top of what is being read: the question is where the cursor is.
         const half = terminal.buffer.active.cursorY < terminal.rows / 2 ? "below" : "above";
         setAsking(asks && typing.clean ? half : null);
       }
-    });
+    };
+    recheck.current = check;
+    const parsed = terminal.onWriteParsed(check);
     // A server can make the terminal answer, for example with its cursor position. Such answers go back to that
     // server only. xterm says which data came from the user, but not in its public interface.
     let typed = false;
@@ -218,7 +223,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       find: () => setFinding(true),
       text: () => textOf(terminal),
       password: async () => {
-        if (look()) return typePassword(typing.clean);
+        if (look()) return answerWith(typing.clean);
         // At a prompt of the shell the password would be readable on the screen, and end up in its history.
         const answer = isQuestion(cursor().line)
           ? ""
@@ -228,11 +233,10 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
               confirm: "Type it",
               danger: true,
             });
-        if (answer !== null) await typePassword(false);
+        if (answer !== null) await answerWith(false);
         terminal.focus();
       },
     });
-    offer.current = () => void typePassword(true);
     terminal.focus();
     return () => {
       observer.disconnect();
@@ -243,6 +247,11 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       term.current = null;
     };
   }, [view.id, send, session]);
+
+  // `sudo` may have given up behind the lock, without a word to the terminal since.
+  const unlocked = useStore((s) => !!s.status?.unlocked);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these decide whether there is an offer
+  useEffect(() => recheck.current(), [unlocked, settings.sudo, view.password]);
 
   useEffect(() => {
     const options = term.current?.terminal.options;
@@ -316,7 +325,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
         <div className={`find offer ${asking}`} role="status">
           <KeyRound size={14} />
           <span>sudo asks for the password</span>
-          <Button tone="primary" title={keyHint("P")} onClick={() => offer.current()}>
+          <Button tone="primary" title={keyHint("P")} onClick={() => typePassword(view.id)}>
             Type it
           </Button>
           <IconButton

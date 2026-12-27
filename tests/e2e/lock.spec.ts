@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { api, connect, connection, expect, openApp, PASSWORD, row, save, screenText, test } from "./util";
+import { api, connect, connection, expect, live, openApp, PASSWORD, row, save, screenText, test } from "./util";
 
-const local = (name: string) => connection(name, { protocol: "local", host: "" });
+const local = (name: string) => connection(name, { protocol: "local", host: "", local: { shell: "/bin/sh" } });
 const path = (name: string) => `${process.cwd()}/target/e2e/${name}-${Date.now()}.postern`;
 
 async function fillVault(page: Page, name: string, button: string) {
@@ -105,7 +105,7 @@ test("the command line opens saved connections, after unlocking", async ({ page 
   await save("nodes", local("shell"));
   await openApp(page);
   await invoke("--open", "production/shell");
-  await expect(page.locator(".statusbar .lamp.connected")).toBeVisible();
+  await live(page);
   await expect(page.getByRole("tab")).toHaveCount(1);
 
   await invoke("--open", "nowhere");
@@ -117,6 +117,26 @@ test("the command line opens saved connections, after unlocking", async ({ page 
   await page.getByLabel("Master password").fill(PASSWORD);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("tab")).toHaveCount(2);
+});
+
+test("a password on the command line is not shown at the lock", async ({ page }) => {
+  await openApp(page);
+  await api("vault.lock");
+  await invoke("ssh://alice:hunter2@web01.example.com");
+  await expect(page.getByText("To connect to ssh://alice@web01.example.com")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("hunter2");
+});
+
+test("a login alone is enough for a question before leaving", async ({ page }) => {
+  await openApp(page);
+  await api("vault.lock");
+  await page.getByRole("button", { name: "Connect without a vault" }).click();
+  await expect(page.getByText("Nothing here is saved.")).toBeVisible();
+  await save("credentials", { name: "Key", login: { username: "alice" } });
+  await page.getByRole("button", { name: /^Leave/ }).click();
+  await expect(page.getByRole("dialog")).toContainText("Close without saving?");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Nothing here is saved.")).toBeVisible();
 });
 
 test("the command line connects without a vault, but never at the cost of a session", async ({ page }) => {

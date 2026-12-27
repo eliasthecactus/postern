@@ -60,14 +60,19 @@ export const screenText = (page: Page) =>
     return (handles.get(focusedView()?.id)?.text?.() ?? "") as string;
   });
 
-/** Opens a connection from the tree, trusts a server that is new, and waits until it is live. */
+/** Opens a connection from the tree and waits until it is live. */
 export async function connect(page: Page, name: string) {
   await row(page, name).dblclick();
-  const trust = page.getByRole("button", { name: "Trust and connect" });
-  const live = page.locator(".statusbar .lamp.connected");
-  await expect(trust.or(live).first()).toBeVisible();
+  await live(page);
+}
+
+/** Agrees to a server or a program that is new, and waits until the session is live. */
+export async function live(page: Page) {
+  const trust = page.getByRole("button", { name: /^(Trust and connect|Run it)$/ });
+  const lamp = page.locator(".statusbar .lamp.connected");
+  await expect(trust.or(lamp).first()).toBeVisible();
   if (await trust.isVisible()) await trust.click();
-  await expect(live).toBeVisible();
+  await expect(lamp).toBeVisible();
 }
 
 /** How many pixels of the visible remote screen are not black. A screen can consist of several layers. */

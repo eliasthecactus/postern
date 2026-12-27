@@ -24,8 +24,9 @@ export function sudoAsks(line: string, before: string, user: string): Asks {
       .filter(Boolean);
     // It names whose password it wants. Another name means that ours would be the wrong one.
     if (user && (words.includes(plain(user)) || words.includes(user.toLowerCase()))) return "sure";
-    // The version written in Rust, as on newer Ubuntu, names nobody.
-    return tag[1] && words.length === 1 ? "sure" : null;
+    // The version written in Rust, as on newer Ubuntu, names nobody. After an `ssh` to another server that can be
+    // somebody else, so the user has to look.
+    return tag[1] && words.length === 1 ? "maybe" : null;
   }
   // macOS and some others just say "Password:", which many programs do.
   return /^password:$/i.test(text) && /(^|[\s$#%>;&|])sudo\s/.test(before) ? "maybe" : null;

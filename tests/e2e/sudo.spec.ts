@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { api, connect, connection, expect, login, openApp, save, screenText, test, testbed } from "./util";
+import { api, connect, connection, expect, login, openApp, PASSWORD, save, screenText, test, testbed } from "./util";
 
 test.skip(!testbed, "needs scripts/testbed.sh and POSTERN_TESTBED=1");
 
@@ -82,6 +82,43 @@ test("typed right away, it is typed once per command and never for others", asyn
   await page.waitForTimeout(600);
   expect(await screenText(page)).not.toContain("2<");
   await expect(offer(page)).toHaveCount(0);
+});
+
+test("a question that names nobody is offered, but never answered by itself", async ({ page }) => {
+  await ui("type");
+  await start(page);
+  await page.keyboard.type("clear; printf '[sudo: authenticate] Password: '; read -r x; echo \"got<$x>\"\n");
+  await expect(offer(page)).toBeVisible();
+  await page.waitForTimeout(400);
+  expect(await screenText(page)).not.toContain("got<");
+});
+
+test("an offer from before the lock does not outlive its question", async ({ page }) => {
+  await start(page);
+  await page.keyboard.type("clear; printf '[sudo] password for demo: '; sleep 2; echo; echo gave-up\n");
+  await expect(offer(page)).toBeVisible();
+  await api("vault.lock");
+  await page.waitForTimeout(2500);
+  await page.getByLabel("Master password").fill(PASSWORD);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tree")).toBeVisible();
+  expect(await screenText(page)).toContain("gave-up");
+  await expect(offer(page)).toHaveCount(0);
+});
+
+test("the offer comes back on the last line of tmux", async ({ page }) => {
+  await start(page);
+  // Every prompt is on the same line then.
+  await page.keyboard.type("tmux new 'PS1=\"ready> \" bash --norc'\n");
+  await expect.poll(() => screenText(page)).toContain("ready>");
+  await page.keyboard.type("seq 100\n");
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.type(`sudo echo round-$((${i}+5))\n`);
+    await expect(offer(page)).toBeVisible();
+    await page.getByRole("button", { name: "Type it" }).click();
+    await expect.poll(() => screenText(page)).toContain(`round-${i + 5}`);
+  }
+  await page.keyboard.type("exit\n");
 });
 
 test("switched off, nothing happens", async ({ page }) => {

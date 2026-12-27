@@ -41,7 +41,7 @@ export const startBen = () =>
 
 export async function emptyBen() {
   await ben("vault.lock");
-  const path = `${process.cwd()}/target/e2e/ben-${Date.now()}.postern`;
+  const path = `${process.cwd()}/target/e2e/ben-${PORT}-${Date.now()}.postern`;
   await ben("vault.create", { path, name: "Ben", password: PASSWORD });
 }
 

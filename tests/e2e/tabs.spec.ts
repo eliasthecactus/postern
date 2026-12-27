@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { connect, connection, expect, openApp, row, save, test } from "./util";
 
-const local = (name: string) => connection(name, { protocol: "local", host: "" });
+const local = (name: string) => connection(name, { protocol: "local", host: "", local: { shell: "/bin/sh" } });
 
 type Spot = { x: number; y: number };
 

@@ -223,8 +223,10 @@ async fn a_server_cannot_speak_as_postern() {
     assert!(*rounds.lock().unwrap() <= 12, "the questions end");
 }
 
+#[cfg(unix)]
 const TEST_PASSWORD: &str = "a long test password";
 
+#[cfg(unix)]
 async fn shell(rig: &Rig) -> common::View {
     let node = json!({ "name": "shell", "kind": "connection", "protocol": "local", "local": { "shell": "/bin/sh" } });
     let id = rig.save("nodes", node).await;
@@ -258,6 +260,21 @@ async fn sessions_of_a_locked_vault_end_when_another_one_opens() {
         assert!(rig.core.session(view.id()).is_err(), "{method}: the session is gone");
         assert!(rig.core.call("session.typePassword", typed).await.is_err());
     }
+}
+
+/// The question for a finger can stay open for long, and the answer may come when something else is open.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_unlock_does_not_push_out_an_open_vault() {
+    let rig = Rig::new(answers(&[])).await;
+    rig.call("vault.lock", json!({})).await;
+    rig.call("vault.temporary", json!({})).await;
+    let view = shell(&rig).await;
+    let late = rig.core.call("vault.unlock", json!({ "password": TEST_PASSWORD })).await;
+    assert!(late.unwrap_err().to_string().contains("open already"));
+    assert_eq!(rig.call("app.status", json!({})).await["temporary"], true);
+    view.type_text("echo still-$((40+2))\n").await;
+    view.until_text("still-42").await;
 }
 
 /// Nothing of a vault that was never saved may be left once it is closed.

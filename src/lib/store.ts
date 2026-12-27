@@ -768,7 +768,8 @@ export function typePassword(id: string) {
 
 export async function lock() {
   const { status, doc, views } = get();
-  if (status?.temporary && (doc?.nodes.length || Object.values(views).some((v) => v.state === "connected"))) {
+  const kept = doc && [doc.nodes, doc.credentials, doc.providers, doc.snippets].some((list) => list.length > 0);
+  if (status?.temporary && (kept || Object.values(views).some((v) => v.state === "connected"))) {
     const answer = await ask({
       title: "Close without saving?",
       message: "Your sessions end, and what you added here is gone. You can also save it as a vault first.",

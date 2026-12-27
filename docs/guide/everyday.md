@@ -31,7 +31,7 @@ Text you type often, under **Settings › Snippets**. The clipboard icon at the 
 
 ## Passwords inside a session
 
-When `sudo` asks for your password, Postern offers to type it: click **Type it**, or press <kbd>⌘P</kbd> or <kbd>Ctrl+Shift+P</kbd>. It uses the password you signed in with, also if you typed it yourself. After signing in with a key, it uses the one stored with the connection, if there is one. It offers nothing when `sudo` wants the password of somebody else, and does not repeat one that was refused.
+When `sudo` asks for your password, Postern offers to type it: click **Type it**, or press <kbd>⌘P</kbd> or <kbd>Ctrl+Shift+P</kbd>. It uses the password you signed in with, also if you typed it yourself. After signing in with a key, it uses the one stored with the connection, if there is one. It offers nothing when `sudo` names somebody else, and does not repeat one that was refused. Some versions of `sudo` name nobody, so after an `ssh` from one server to the next, check whose password is wanted.
 
 **Settings › Sessions** can also make it type the password right away. Think about that one: [a server can fake the question](/security#passwords-for-sudo).
 
@@ -39,7 +39,7 @@ The key icon types the password anywhere, for example into a locked desktop. The
 
 ## Without a vault
 
-**Connect without a vault** on the first screen opens Postern without a master password. Everything works, but nothing is written down: connections, logins and known servers are gone when you leave. That suits a quick look at a server, or somebody else's computer.
+**Connect without a vault** on the first screen opens Postern without a master password. Everything works, but nothing is written down: connections, logins and known servers are gone when you leave. There is no lock either, because there is no password to come back with. That suits a quick look at a server, or somebody else's computer.
 
 **Save…** at the bottom left turns what you have so far into a vault, and your sessions go on.
 
