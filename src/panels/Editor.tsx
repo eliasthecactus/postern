@@ -788,7 +788,7 @@ function Options({ node, change, doc }: PartProps) {
         )}
         <Switch
           label="Share the clipboard"
-          hint="Text in both directions. The server can read what you had copied when you last clicked into its desktop."
+          hint="Text in both directions. The server can read what you had copied when you last clicked into its desktop, but never a password copied from Postern."
           checked={node.rdp.clipboard}
           onChange={(clipboard) => rdp({ clipboard })}
         />

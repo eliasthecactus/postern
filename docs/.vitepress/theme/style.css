@@ -1,0 +1,38 @@
+:root {
+  --vp-c-brand-1: #9a5b00;
+  --vp-c-brand-2: #b56d05;
+  --vp-c-brand-3: #a86200;
+  --vp-c-brand-soft: rgb(240 164 55 / 16%);
+  --vp-home-hero-name-color: var(--vp-c-text-1);
+}
+
+.dark {
+  --vp-c-brand-1: #f3a83b;
+  --vp-c-brand-2: #f7bd66;
+  --vp-c-brand-3: #f3a83b;
+  --vp-c-bg: #14171c;
+  --vp-c-bg-alt: #101318;
+  --vp-c-bg-elv: #1c2028;
+  --vp-button-brand-text: #1c1406;
+  --vp-button-brand-hover-text: #1c1406;
+  --vp-button-brand-active-text: #1c1406;
+}
+
+.vp-doc img {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+}
+
+.home-shot {
+  display: block;
+  max-width: 1152px;
+  width: calc(100% - 48px);
+  margin: 40px auto 0;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}
+
+.dark .only-light,
+html:not(.dark) .only-dark {
+  display: none;
+}

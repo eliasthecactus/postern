@@ -82,7 +82,7 @@ async function theme(kind: "dark" | "light") {
   });
 }
 
-const shoot = (page: Page, name: string) => page.screenshot({ path: `docs/public/screens/${name}.png` });
+const shoot = (page: Page, name: string) => page.screenshot({ path: `target/shots/${name}.png` });
 
 /** The prompt and commands of a normal morning. */
 async function work(page: Page, commands: string[]) {

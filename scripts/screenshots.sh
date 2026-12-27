@@ -11,5 +11,8 @@ for host in web-01 web-02 db-01 files dc-01 kiosk core-switch bastion; do hosts+
 # Only the proxy is reachable from outside. The app finds everything else through it.
 docker run -d --rm -h web-01 --name "$name" "${hosts[@]}" -p 127.0.0.1:11080:1080 -p 127.0.0.1:18200:8200 postern-testbed >/dev/null
 until docker logs "$name" 2>&1 | grep -qx ready; do sleep 0.5; done
-mkdir -p docs/public/screens
 POSTERN_SCREENSHOTS=1 npx playwright test screenshots "$@"
+mkdir -p docs/public/screens
+for name in main-dark main-light rdp-dark rdp-light files start palette pam-login import providers security host-key; do
+  if [ -f "target/shots/$name.png" ]; then cwebp -quiet -q 88 "target/shots/$name.png" -o "docs/public/screens/$name.webp"; fi
+done
