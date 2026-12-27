@@ -84,11 +84,15 @@ fn apple_response(
     [credentials.to_vec(), public].concat()
 }
 
+/// X11 key symbols: Latin-1 as it is, everything else in the Unicode range.
+pub(super) fn key_symbol(c: char) -> u32 {
+    if u32::from(c) < 0x100 { u32::from(c) } else { 0x0100_0000 + u32::from(c) }
+}
+
 /// The RFB messages for pressing and releasing the key of one character.
 pub(super) fn key_press(c: char) -> Vec<u8> {
-    // X11 key symbols: Latin-1 as it is, everything else in the Unicode range.
-    let symbol = if u32::from(c) < 0x100 { u32::from(c) } else { 0x0100_0000 + u32::from(c) };
-    [1, 0].into_iter().flat_map(|down| [4, down, 0, 0].into_iter().chain(symbol.to_be_bytes())).collect()
+    let symbol = key_symbol(c).to_be_bytes();
+    [1, 0].into_iter().flat_map(|down| [4, down, 0, 0].into_iter().chain(symbol)).collect()
 }
 
 struct Rfb<'a> {
@@ -169,13 +173,13 @@ impl Rfb<'_> {
             return Err(refused());
         }
         let node = &self.session.node;
-        let (stream, certificate) = tls::connect_unverified(s, &node.host).await?;
+        let (stream, shown) = tls::connect_unverified(s, &node.host).await?;
         let seen = KnownHost {
             scheme: "vnc".into(),
             host: node.host.clone(),
             port: node.port_or_default(),
             algorithm: "X.509".into(),
-            fingerprint: tls::fingerprint(&certificate),
+            fingerprint: tls::fingerprint(&shown.certificate),
             ..KnownHost::default()
         };
         self.core.verify_identity(seen, Some(&self.session.id), "").await?;
@@ -280,17 +284,27 @@ async fn from_view(rx: &mut mpsc::Receiver<Input>, pending: &mut Vec<u8>, n: usi
     Ok(pending.drain(..n).collect())
 }
 
-pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::Receiver<Input>) -> Result<()> {
+pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, rx: mpsc::Receiver<Input>) -> Result<()> {
     session.progress("Connecting");
     let node = &session.node;
     let stream = core.dial(node, &node.host, node.port_or_default(), Some(&session.id), 0).await?;
     let resolved = core.resolve_login(node, Some(&session.id)).await?;
     let username = resolved.login.username.clone();
-    let mut rfb = Rfb { core, session, login: resolved.login, old: false };
-    let signed_in = rfb.sign_in(stream).await;
-    drop(resolved.lease);
-    let stream = signed_in?;
-    session.connected(core, &username);
+    let _lease = resolved.lease;
+    serve(core, session, stream, resolved.login, &username, rx).await
+}
+
+/// Signs in on a stream that leads to a VNC server, and connects it with the view.
+pub(crate) async fn serve(
+    core: &Arc<Core>,
+    session: &Arc<Session>,
+    stream: BoxStream,
+    login: Login,
+    username: &str,
+    mut rx: mpsc::Receiver<Input>,
+) -> Result<()> {
+    let stream = Rfb { core, session, login, old: false }.sign_in(stream).await?;
+    session.connected(core, username);
     session.event(json!({ "type": "rfb" }));
 
     let mut pending = Vec::new();

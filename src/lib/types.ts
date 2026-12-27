@@ -1,6 +1,7 @@
 // The JSON the engine speaks. It mirrors crates/core/src/model.rs.
 
-export type Protocol = "ssh" | "sftp" | "rdp" | "vnc" | "telnet" | "serial" | "local" | "web" | "app";
+export type Protocol =
+  "ssh" | "sftp" | "rdp" | "vnc" | "telnet" | "serial" | "local" | "web" | "app" | "guacamole" | "proxmox";
 
 /** From the engine: `true` or `false` says whether a value is stored. To the engine: `true` keeps it, text replaces it. */
 export type Secret = { $secret: boolean | string };
@@ -43,6 +44,27 @@ export type Forward = {
   targetPort: number;
   autoStart: boolean;
 };
+
+export type PlatformKind = "guacamole" | "proxmox" | "vsphere";
+/** Makes a folder show the machines of another system. */
+export type Platform = {
+  kind: PlatformKind;
+  url: string;
+  auth: Auth;
+  apiToken: boolean;
+  insecure: boolean;
+  autoRefresh: boolean;
+};
+/** What an entry is on the platform it came from. */
+export type Remote = {
+  platformId: string;
+  id: string;
+  kind: "vm" | "container" | "node" | "connection" | "group";
+  name: string;
+  host: string;
+  tags: string[];
+};
+export type Power = "on" | "off" | "suspended";
 
 export type Node = {
   id: string;
@@ -87,6 +109,8 @@ export type Node = {
   local: { shell: string; args: string[]; cwd: string };
   web: { url: string; systemBrowser: boolean };
   app: { program: string; args: string[] };
+  platform: Platform | null;
+  remote: Remote | null;
   updatedAt: number;
 };
 
@@ -253,7 +277,9 @@ export type ImportPreview = {
 export type OpenRequest = {
   nodeId?: string;
   node?: Node;
-  view?: "sftp" | "tunnel";
+  view?: "sftp" | "tunnel" | "text";
+  protocol?: Protocol;
+  timezone?: string;
   cols?: number;
   rows?: number;
   width?: number;
@@ -274,6 +300,7 @@ export type SessionEvent =
   | { type: "forward"; id: string; state: "listening" | "failed"; message: string; port: number }
   | { type: "size"; width: number; height: number }
   | { type: "pointer"; style: "default" | "none" }
-  | { type: "rfb" };
+  | { type: "rfb" }
+  | { type: "guacamole" };
 
 export type ApiError = { code: string; message: string };

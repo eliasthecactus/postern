@@ -68,18 +68,20 @@ export async function connect(page: Page, name: string) {
   await expect(live).toBeVisible();
 }
 
-/** How many pixels of the visible remote screen are not black. */
+/** How many pixels of the visible remote screen are not black. A screen can consist of several layers. */
 export const litPixels = (page: Page) =>
   page.evaluate(() => {
-    const source = document.querySelector<HTMLCanvasElement>(".pane:not(.hidden) .screen canvas")!;
-    const copy = document.createElement("canvas");
-    copy.width = source.width;
-    copy.height = source.height;
-    const context = copy.getContext("2d")!;
-    context.drawImage(source, 0, 0);
-    const { data } = context.getImageData(0, 0, copy.width, copy.height);
     let lit = 0;
-    for (let i = 0; i < data.length; i += 4) if (data[i] || data[i + 1] || data[i + 2]) lit++;
+    for (const source of document.querySelectorAll<HTMLCanvasElement>(".pane:not(.hidden) .screen canvas")) {
+      if (!source.width || !source.height) continue;
+      const copy = document.createElement("canvas");
+      copy.width = source.width;
+      copy.height = source.height;
+      const context = copy.getContext("2d")!;
+      context.drawImage(source, 0, 0);
+      const { data } = context.getImageData(0, 0, copy.width, copy.height);
+      for (let i = 0; i < data.length; i += 4) if (data[i] || data[i + 1] || data[i + 2]) lit++;
+    }
     return lit;
   });
 

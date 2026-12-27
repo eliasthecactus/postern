@@ -39,6 +39,7 @@ import { Boundary } from "../ui/Boundary";
 import { Arch, Button, type Glow, IconButton } from "../ui/kit";
 import { openMenu } from "../ui/menu";
 import { FilesView } from "../views/FilesView";
+import { GuacamoleView } from "../views/GuacamoleView";
 import { RdpView } from "../views/RdpView";
 import { TerminalView } from "../views/TerminalView";
 import { TunnelView } from "../views/TunnelView";
@@ -121,6 +122,8 @@ function Body({ view, visible }: { view: View; visible: boolean }) {
       return <RdpView view={view} />;
     case "vnc":
       return <VncView view={view} />;
+    case "guacamole":
+      return <GuacamoleView view={view} />;
     case "files":
       return <FilesView view={view} visible={visible} />;
     case "tunnel":
@@ -225,7 +228,7 @@ export function StatusBar({ view }: { view: View }) {
   }, []);
   const { node, kind, state } = view;
   const live = state === "connected";
-  const screen = kind === "rdp" || kind === "vnc";
+  const screen = kind === "rdp" || kind === "vnc" || kind === "guacamole";
   const ssh = node.protocol === "ssh" || node.protocol === "sftp";
   const label = { connecting: "Connecting", connected: "Connected", closed: "Closed", failed: "Failed" }[state];
   const splitTo = (side: "right" | "bottom") => setStore({ palette: { side } });
@@ -250,7 +253,7 @@ export function StatusBar({ view }: { view: View }) {
         {live && view.since > 0 && <span className="faint"> · {duration(now / 1000 - view.since)}</span>}
       </span>
       {live && ssh && kind !== "files" && (
-        <IconButton label="Browse files" small onClick={() => open(node, { view: "sftp", side: "right" })}>
+        <IconButton label="Browse files" small onClick={() => open(node, { ...view.as, view: "sftp", side: "right" })}>
           <FolderTree size={14} />
         </IconButton>
       )}

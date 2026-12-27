@@ -68,6 +68,22 @@ async fn open_web(app: AppHandle, core: State<'_, Engine>, id: String) -> Result
     Ok(())
 }
 
+/// Opens the console of a vSphere machine: in VMware's console program, or on its page in the browser.
+/// The window gets no address back, because the one for the program contains a one-time ticket.
+#[tauri::command]
+async fn open_console(app: AppHandle, core: State<'_, Engine>, id: String, browser: bool) -> Result<(), Error> {
+    let address = core.call("platform.console", json!({ "id": id, "browser": browser })).await?;
+    let address = address.as_str().unwrap_or_default();
+    app.opener().open_url(address, None::<&str>).map_err(|_| {
+        Error::Io(if browser {
+            "The page could not be opened.".into()
+        } else {
+            "No program for vmrc links was found. Install VMware Remote Console, or open the console in the browser."
+                .into()
+        })
+    })
+}
+
 /// The default menu closes the window on Cmd+W. Here that shortcut closes a tab, so the entry is left out.
 #[cfg(target_os = "macos")]
 fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -144,7 +160,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![rpc, session_open, session_send, open_web])
+        .invoke_handler(tauri::generate_handler![rpc, session_open, session_send, open_web, open_console])
         .on_window_event(|window, event| {
             // Web connection windows must not keep the app running without its main window.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {

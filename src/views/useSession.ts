@@ -63,7 +63,7 @@ export function useSession(view: View, handlers: Handlers) {
       }
       latest.current.onEvent?.(event);
     };
-    const target = current.nodeId ? { nodeId: current.nodeId } : { node: current.node };
+    const target = current.nodeId ? { nodeId: current.nodeId, ...current.as } : { node: current.node };
     openSession(
       { ...target, ...latest.current.request() },
       {

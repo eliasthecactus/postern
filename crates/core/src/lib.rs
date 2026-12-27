@@ -9,6 +9,7 @@ pub mod launch;
 pub mod model;
 pub mod net;
 pub mod pam;
+pub mod platform;
 pub mod prompt;
 pub mod secret;
 pub mod session;

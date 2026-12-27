@@ -7,6 +7,8 @@ import {
   FolderTree,
   Globe,
   Monitor,
+  MonitorCog,
+  MonitorSmartphone,
   Network,
   ScreenShare,
   SquareChevronRight,
@@ -26,7 +28,7 @@ import type { Node, Protocol, Secret } from "../lib/types";
 
 type ButtonProps = {
   children: ReactNode;
-  onClick?: () => void;
+  onClick?: (e: React.MouseEvent) => void;
   tone?: "primary" | "danger" | "quiet";
   large?: boolean;
   disabled?: boolean;
@@ -326,6 +328,8 @@ const ICONS: Record<Protocol, typeof Terminal> = {
   local: SquareChevronRight,
   web: Globe,
   app: AppWindow,
+  guacamole: MonitorSmartphone,
+  proxmox: MonitorCog,
 };
 export function ProtocolIcon({ protocol, size = 14 }: { protocol: Protocol; size?: number }) {
   const Icon = ICONS[protocol];

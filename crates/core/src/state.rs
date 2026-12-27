@@ -20,6 +20,7 @@ use crate::{
     events::Emit,
     model::*,
     pam::{Lease, PamClient},
+    platform::PlatformClient,
     prompt::{Field, Prompt, Prompter},
     secret,
     session::{Session, ssh::SshConn},
@@ -72,6 +73,7 @@ pub struct Core {
     pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
     pub(crate) connections: Mutex<HashMap<String, std::sync::Weak<SshConn>>>,
     pam: Mutex<HashMap<String, Arc<PamClient>>>,
+    pub(crate) platforms: Mutex<HashMap<String, Arc<PlatformClient>>>,
     pub(crate) imports: Mutex<HashMap<String, crate::import::Imported>>,
     last_activity: AtomicI64,
 }
@@ -99,6 +101,7 @@ impl Core {
             sessions: Mutex::default(),
             connections: Mutex::default(),
             pam: Mutex::default(),
+            platforms: Mutex::default(),
             imports: Mutex::default(),
             last_activity: AtomicI64::new(now()),
         })
@@ -185,6 +188,7 @@ impl Core {
     pub fn lock(&self) {
         *self.vault.write().unwrap() = None;
         self.pam.lock().unwrap().clear();
+        self.platforms.lock().unwrap().clear();
         self.imports.lock().unwrap().clear();
         self.prompter.cancel_all();
         (self.emit)("locked", json!({}));
@@ -329,15 +333,30 @@ impl Core {
     }
 
     pub async fn resolve_login(&self, node: &Node, session: Option<&str>) -> Result<Resolved> {
-        match self.effective_auth(node)? {
+        self.resolve_auth(&self.effective_auth(node)?, &node.name, node.protocol == Protocol::Rdp, session).await
+    }
+
+    /// Whether a login is stored here in full, so that using it needs nobody at the keyboard.
+    pub fn is_silent(&self, auth: &Auth) -> Result<bool> {
+        Ok(match auth {
+            Auth::Inline { login } => !login.password.is_empty(),
+            Auth::Saved { credential_id } => {
+                matches!(self.credential_login(credential_id)?, CredentialSource::Login { login } if !login.password.is_empty())
+            }
+            _ => false,
+        })
+    }
+
+    pub async fn resolve_auth(&self, auth: &Auth, name: &str, domain: bool, session: Option<&str>) -> Result<Resolved> {
+        match auth.clone() {
             Auth::Inherit | Auth::None => Ok(Resolved::default()),
             Auth::Prompt { username } => {
                 let mut fields = vec![Field::text("username", "User name", &username)];
-                if matches!(node.protocol, Protocol::Rdp) {
+                if domain {
                     fields.push(Field::text("domain", "Domain", "").optional());
                 }
                 fields.push(Field::secret("password", "Password").optional());
-                let answer = self.prompter.fields(session, &format!("Sign in to {}", node.name), "", fields).await?;
+                let answer = self.prompter.fields(session, &format!("Sign in to {name}"), "", fields).await?;
                 let get = |key: &str| answer.get(key).cloned().unwrap_or_default();
                 let login = Login {
                     username: get("username"),

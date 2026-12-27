@@ -12,6 +12,7 @@ import {
   handles,
   lock,
   patchSettings,
+  refreshPlatforms,
   setStore,
   ui,
   useStore,
@@ -146,6 +147,13 @@ export function App() {
     const timer = setInterval(() => document.visibilityState === "visible" && void probe(true), 60_000);
     return () => clearInterval(timer);
   }, [unlocked, settings.probeHosts]);
+
+  useEffect(() => {
+    if (!unlocked) return;
+    refreshPlatforms();
+    const timer = setInterval(refreshPlatforms, 5 * 60_000);
+    return () => clearInterval(timer);
+  }, [unlocked]);
 
   if (!status) return null;
   const mac = inApp && isMac ? "mac" : "";

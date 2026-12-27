@@ -1,4 +1,17 @@
-import type { Auth, Credential, Doc, Login, Node, Protocol, Provider, ProviderKind, Secret, Via } from "./types";
+import type {
+  Auth,
+  Credential,
+  Doc,
+  Login,
+  Node,
+  Platform,
+  PlatformKind,
+  Protocol,
+  Provider,
+  ProviderKind,
+  Secret,
+  Via,
+} from "./types";
 
 export const PROTOCOLS: Record<Protocol, { label: string; short: string; port: number | null; host: boolean }> = {
   ssh: { label: "SSH", short: "SSH", port: 22, host: true },
@@ -10,7 +23,36 @@ export const PROTOCOLS: Record<Protocol, { label: string; short: string; port: n
   local: { label: "Local shell", short: "SH", port: null, host: false },
   web: { label: "Web page", short: "WEB", port: null, host: false },
   app: { label: "External program", short: "APP", port: null, host: true },
+  guacamole: { label: "Guacamole", short: "GUAC", port: null, host: false },
+  proxmox: { label: "Proxmox console", short: "PVE", port: null, host: false },
 };
+
+export const PLATFORMS: Record<PlatformKind, { label: string; urlHint: string; what: string }> = {
+  guacamole: {
+    label: "Guacamole",
+    urlHint: "https://guacamole.example.com/guacamole",
+    what: "Shows the connections your Guacamole account may use, and opens them here.",
+  },
+  proxmox: {
+    label: "Proxmox VE",
+    urlHint: "https://pve.example.com:8006",
+    what: "Shows the machines, containers and nodes, with their consoles and power switches.",
+  },
+  vsphere: {
+    label: "vCenter or ESXi",
+    urlHint: "https://vcenter.example.com",
+    what: "Shows the machines with their power switches, and connects with SSH or RDP.",
+  },
+};
+
+export const newPlatform = (kind: PlatformKind): Platform => ({
+  kind,
+  url: "",
+  auth: { mode: "inline", ...emptyLogin() },
+  apiToken: false,
+  insecure: false,
+  autoRefresh: true,
+});
 
 export const COLORS = ["#e5675a", "#e58f3e", "#d8b13a", "#5fb878", "#3fb3a9", "#5b9be6", "#8d7fe8", "#d06fb0"];
 
@@ -70,6 +112,8 @@ export function newNode(kind: Node["kind"], parent: string | null, protocol: Pro
     local: { shell: "", args: [], cwd: "" },
     web: { url: "", systemBrowser: false },
     app: { program: "", args: [] },
+    platform: null,
+    remote: null,
     updatedAt: 0,
   };
 }
@@ -219,6 +263,10 @@ export function describeVia(doc: Doc, via: Via): string {
 
 export function targetOf(node: Node): string {
   switch (node.protocol) {
+    case "guacamole":
+      return node.remote?.tags[0]?.toUpperCase() ?? "";
+    case "proxmox":
+      return node.host;
     case "serial":
       return node.serial.device;
     case "local":

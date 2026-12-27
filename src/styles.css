@@ -626,6 +626,30 @@ code,
   background: transparent;
   border: 1.5px solid var(--bad);
 }
+.dot.power-on {
+  background: var(--ok);
+}
+.dot.power-suspended {
+  background: var(--amber);
+}
+.dot.power-off {
+  background: transparent;
+  border: 1.5px solid var(--faint);
+}
+.tree-row[data-off] .name {
+  color: var(--muted);
+}
+.tree-row .icon-btn {
+  margin-left: auto;
+}
+.turning {
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
 .group-label {
   padding: 10px 8px 4px;
   font-size: 11.5px;
@@ -878,6 +902,9 @@ code,
 }
 .screen canvas {
   display: block;
+}
+.screen.guacamole {
+  outline: none;
 }
 .screen .vnc {
   width: 100%;

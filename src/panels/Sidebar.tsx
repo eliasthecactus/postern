@@ -11,13 +11,16 @@ import {
   FolderTree,
   KeyRound,
   Lock,
+  MonitorPlay,
   PanelLeftClose,
   PanelRight,
   Pencil,
   Play,
   Plus,
   Power,
+  RefreshCw,
   Search,
+  ServerCog,
   Settings,
   Star,
   Trash2,
@@ -26,28 +29,33 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { keyHint } from "../lib/keys";
-import { targetOf } from "../lib/model";
+import { PLATFORMS, targetOf } from "../lib/model";
 import {
   attempt,
   copyLogin,
   copyText,
   createNode,
+  createPlatform,
   currentFolder,
   edit,
   getStore,
   lock,
   open,
+  openConsole,
   patchSettings,
+  platformOf,
+  refreshPlatform,
   removeNodes,
   saveItem,
   setStore,
+  switchPower,
   toast,
   ui,
   useStore,
   useUi,
 } from "../lib/store";
 import { descendants, orderAt, type Row, visibleRows } from "../lib/tree";
-import type { Node } from "../lib/types";
+import type { Node, PlatformKind } from "../lib/types";
 import { useUpdate } from "../lib/update";
 import { startDrag, under } from "../ui/drag";
 import { Arch, Button, type Glow, IconButton } from "../ui/kit";
@@ -57,6 +65,60 @@ const inPane = (tag: string) => !["INPUT", "TEXTAREA"].includes(tag);
 
 export function openAll(nodes: Node[]) {
   for (const node of nodes) open(node);
+}
+
+export const platformMenu = (parent: string | null = null): MenuItem[] =>
+  (Object.keys(PLATFORMS) as PlatformKind[]).map((kind) => ({
+    label: `${PLATFORMS[kind].label}…`,
+    icon: <ServerCog size={14} />,
+    run: () => createPlatform(kind, parent),
+  }));
+
+/** The other ways to reach a machine of a platform, and its power switches. */
+function machineMenu(node: Node): MenuItem[] {
+  const kind = platformOf(node)?.kind;
+  if (!node.remote || !kind || kind === "guacamole") return [];
+  const vm = node.remote.kind === "vm";
+  const power = getStore().power[node.id];
+  const via = (protocol: "ssh" | "rdp" | "proxmox", label: string): MenuItem =>
+    node.protocol !== protocol && { label, run: () => void open(node, { protocol }) };
+  const flip = (action: Parameters<typeof switchPower>[1], label: string, danger = false): MenuItem => ({
+    label,
+    danger,
+    icon: action === "start" ? <Play size={14} /> : action === "reboot" ? <RefreshCw size={14} /> : <Power size={14} />,
+    run: () => void switchPower(node, action),
+  });
+  return [
+    null,
+    via("ssh", "Connect with SSH"),
+    vm && via("rdp", "Connect with RDP"),
+    ...(kind === "proxmox"
+      ? [
+          via("proxmox", "Open the console"),
+          vm && { label: "Open the serial console", run: () => void open(node, { protocol: "proxmox", view: "text" }) },
+        ]
+      : [
+          {
+            label: "Open the console in the browser",
+            icon: <ExternalLink size={14} />,
+            run: () => void openConsole(node, true),
+          },
+          {
+            label: "Open in VMware Remote Console",
+            icon: <MonitorPlay size={14} />,
+            run: () => void openConsole(node, false),
+          },
+        ]),
+    ...(node.remote.kind === "node"
+      ? []
+      : [
+          null,
+          power !== "on" && flip("start", power === "suspended" ? "Resume" : "Start"),
+          power !== "off" && flip("shutdown", "Shut down"),
+          power !== "off" && flip("reboot", "Restart"),
+          power !== "off" && flip("stop", "Stop at once…", true),
+        ]),
+  ];
 }
 
 export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
@@ -85,6 +147,11 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
   }
   if (node.kind === "folder") {
     return [
+      !!node.platform && {
+        label: "Refresh",
+        icon: <RefreshCw size={14} />,
+        run: () => void refreshPlatform(node.id),
+      },
       {
         label: `Connect to all (${inside.length})`,
         icon: <Play size={14} />,
@@ -96,7 +163,12 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
       { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder", node.id) },
       null,
       { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
-      { label: "Delete…", icon: <Trash2 size={14} />, danger: true, run: () => void removeNodes([node.id]) },
+      !node.remote && {
+        label: "Delete…",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        run: () => void removeNodes([node.id]),
+      },
     ];
   }
   const external = node.protocol === "web" || node.protocol === "app" || node.rdp.external;
@@ -114,6 +186,7 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
         icon: <PanelRight size={14} />,
         run: () => open(node, { side: "right" }),
       },
+    ...machineMenu(node),
     null,
     { label: "Copy password", icon: <KeyRound size={14} />, run: () => void copyLogin(node.id, "password") },
     { label: "Copy user name", run: () => void copyLogin(node.id, "username") },
@@ -133,15 +206,22 @@ export function nodeMenu(node: Node, selected: Node[]): MenuItem[] {
       icon: <Star size={14} />,
       run: () => void attempt(() => saveItem("nodes", { ...node, favorite: !node.favorite })),
     },
-    {
+    !["guacamole", "proxmox"].includes(node.protocol) && {
       label: "Duplicate",
       icon: <CopyPlus size={14} />,
       run: () => void attempt(() => call("node.duplicate", { id: node.id })),
     },
     { label: "Edit…", icon: <Pencil size={14} />, run: () => edit(node) },
-    { label: "Delete…", icon: <Trash2 size={14} />, danger: true, run: () => void removeNodes([node.id]) },
+    !node.remote && {
+      label: "Delete…",
+      icon: <Trash2 size={14} />,
+      danger: true,
+      run: () => void removeNodes([node.id]),
+    },
   ];
 }
+
+const POWER = { on: "Running", off: "Switched off", suspended: "Suspended" };
 
 type Drop = { id: string | null; where: "before" | "after" | "in" };
 
@@ -151,6 +231,8 @@ export function Sidebar() {
   const selection = useStore((s) => s.selection);
   const views = useStore((s) => s.views);
   const reach = useStore((s) => s.reach);
+  const power = useStore((s) => s.power);
+  const asking = useStore((s) => s.asking);
   const settings = useUi();
   const update = useUpdate((s) => s.found);
   const [drop, setDrop] = useState<Drop | null>(null);
@@ -265,6 +347,12 @@ export function Sidebar() {
           <FolderPlus size={15} />
         </IconButton>
         <IconButton
+          label="Add Guacamole, Proxmox or vCenter"
+          onClick={(e) => openMenu(e, platformMenu(currentFolder()))}
+        >
+          <ServerCog size={15} />
+        </IconButton>
+        <IconButton
           label={`Hide sidebar (${keyHint("B")})`}
           onClick={() => patchSettings({ ui: { sidebarHidden: true } })}
         >
@@ -317,6 +405,8 @@ export function Sidebar() {
               { label: "New connection…", icon: <Plus size={14} />, run: () => createNode("connection") },
               { label: "New folder…", icon: <FolderPlus size={14} />, run: () => createNode("folder") },
               null,
+              ...platformMenu(),
+              null,
               { label: "Import…", run: () => setStore({ section: "transfer" }) },
             ]);
           }
@@ -337,6 +427,7 @@ export function Sidebar() {
               tabIndex={-1}
               className={`tree-row ${selection.includes(node.id) ? "selected" : ""} ${hint}`}
               style={{ "--depth": depth } as React.CSSProperties}
+              data-off={power[node.id] === "off" || undefined}
               title={node.kind === "folder" ? node.name : `${node.name}\n${targetOf(node)}`}
               onClick={(e) => {
                 select(node.id, e);
@@ -357,7 +448,13 @@ export function Sidebar() {
                 <>
                   <ChevronRight size={14} className={`chevron ${row.open ? "open" : ""}`} />
                   <span className="folder" style={{ color: node.color ?? undefined }}>
-                    {row.open ? <FolderOpen size={15} /> : <Folder size={15} />}
+                    {node.platform ? (
+                      <ServerCog size={15} />
+                    ) : row.open ? (
+                      <FolderOpen size={15} />
+                    ) : (
+                      <Folder size={15} />
+                    )}
                   </span>
                 </>
               ) : (
@@ -367,6 +464,21 @@ export function Sidebar() {
               {node.favorite && <Star size={11} className="star" fill="currentColor" />}
               {node.kind === "connection" && (
                 <span className="detail ellipsis">{targetOf(node) === node.name ? "" : targetOf(node)}</span>
+              )}
+              {node.platform && (
+                <IconButton
+                  label={`Refresh ${node.name}`}
+                  small
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void refreshPlatform(node.id);
+                  }}
+                >
+                  <RefreshCw size={12} className={asking.includes(node.id) ? "turning" : ""} />
+                </IconButton>
+              )}
+              {power[node.id] && ping === undefined && (
+                <span className={`dot power-${power[node.id]}`} title={POWER[power[node.id]]} />
               )}
               {ping !== undefined && (
                 <span
@@ -385,6 +497,7 @@ export function Sidebar() {
               New connection
             </Button>
             <Button onClick={() => setStore({ section: "transfer" })}>Import…</Button>
+            <Button onClick={(e) => openMenu(e, platformMenu())}>Guacamole, Proxmox, vCenter…</Button>
           </div>
         )}
         {nodes.length > 0 && !rows.length && <div className="empty">Nothing matches “{filter}”.</div>}

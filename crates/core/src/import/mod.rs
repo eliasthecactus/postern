@@ -2,7 +2,7 @@
 
 mod formats;
 mod mremoteng;
-mod xml;
+pub(crate) mod xml;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -98,16 +98,40 @@ impl Imported {
         let nodes: HashSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
         let credentials: HashSet<String> = self.credentials.iter().map(|c| c.id.clone()).collect();
         let providers: HashSet<String> = self.providers.iter().map(|p| p.id.clone()).collect();
+        let platforms: HashSet<String> =
+            self.nodes.iter().filter(|n| n.platform.is_some()).map(|n| n.id.clone()).collect();
         let mut missing = 0;
+        let mut orphans = 0;
+        self.nodes.retain_mut(|node| {
+            if node.remote.as_ref().is_none_or(|r| platforms.contains(&r.platform_id)) {
+                return true;
+            }
+            // Without its platform a machine is a normal connection, and a console is nothing.
+            node.remote = None;
+            let console = matches!(node.protocol, Protocol::Guacamole | Protocol::Proxmox);
+            orphans += usize::from(console);
+            !console || node.kind == NodeKind::Folder
+        });
+        if orphans > 0 {
+            self.note(format!("Consoles left out because their platform is not in the file: {orphans}"));
+        }
         for node in &mut self.nodes {
-            let unknown = match &node.auth {
+            let unknown = |auth: &Auth| match auth {
                 Auth::Saved { credential_id } => !credentials.contains(credential_id),
                 Auth::Pam { secret } => !providers.contains(&secret.provider_id),
                 _ => false,
             };
-            if unknown {
+            if unknown(&node.auth) {
                 node.auth = Auth::Prompt { username: String::new() };
                 missing += 1;
+            }
+            if let Some(platform) = &mut node.platform {
+                // Signing in there by itself would send a login to an address nobody has looked at yet.
+                platform.auto_refresh = false;
+                if unknown(&platform.auth) {
+                    platform.auth = Auth::Prompt { username: String::new() };
+                    missing += 1;
+                }
             }
             if matches!(&node.via, Via::Ssh { connection_id } if !nodes.contains(connection_id)) {
                 node.via = Via::Inherit;
@@ -149,12 +173,14 @@ impl Imported {
                 "start a program on this computer (you are asked before its first start)",
             ),
         ];
-        let addresses: Vec<String> = self.providers.iter().map(|p| p.url.clone()).filter(|u| !u.is_empty()).collect();
+        let platforms = self.nodes.iter().filter_map(|n| n.platform.as_ref()).map(|p| p.url.clone());
+        let addresses = self.providers.iter().map(|p| p.url.clone()).chain(platforms);
+        let addresses: Vec<String> = addresses.filter(|u| !u.is_empty()).collect();
         for (n, what) in found.into_iter().filter(|(n, _)| *n > 0) {
             self.note(format!("Connections that {what}: {n}"));
         }
         if !addresses.is_empty() {
-            self.note(format!("Logins will be requested from {}.", addresses.join(", ")));
+            self.note(format!("Logins are used at or requested from {}.", addresses.join(", ")));
         }
         self
     }
@@ -184,10 +210,17 @@ impl Imported {
                 }
                 _ => parent.clone(),
             };
-            match &mut node.auth {
+            let map_auth = |auth: &mut Auth| match auth {
                 Auth::Saved { credential_id } => map(credential_id),
                 Auth::Pam { secret } => map_pam(secret),
                 _ => {}
+            };
+            map_auth(&mut node.auth);
+            if let Some(platform) = &mut node.platform {
+                map_auth(&mut platform.auth);
+            }
+            if let Some(remote) = &mut node.remote {
+                map(&mut remote.platform_id);
             }
             if let Via::Ssh { connection_id } = &mut node.via {
                 map(connection_id);
@@ -379,6 +412,38 @@ mod tests {
         let back = parse(&raw, "x.json", "x", None).unwrap();
         assert_eq!(back.preview()["secrets"], 0);
         assert_eq!(back.preview()["connections"], 1);
+    }
+
+    #[test]
+    fn platforms_keep_their_machines_and_wait_for_the_first_refresh() {
+        let saved = || Auth::Saved { credential_id: "c1".into() };
+        let platform = Platform { url: "https://pve".into(), auth: saved(), auto_refresh: true, ..Platform::default() };
+        let machine = |id: &str, platform: &str, protocol| Node {
+            id: id.into(),
+            name: id.into(),
+            protocol,
+            remote: Some(Remote { platform_id: platform.into(), ..Remote::default() }),
+            ..Node::default()
+        };
+        let mut doc = sample();
+        doc.nodes[0].platform = Some(platform);
+        doc.nodes.push(machine("here", "f1", Protocol::Proxmox));
+        doc.nodes.push(machine("console", "elsewhere", Protocol::Proxmox));
+        doc.nodes.push(machine("server", "elsewhere", Protocol::Ssh));
+        let raw = String::from_utf8(export(&doc, None).unwrap()).unwrap();
+        let imported = parse(&raw, "x.json", "x", None).unwrap();
+        assert!(imported.preview()["notes"].to_string().contains("https://pve"));
+
+        let mut doc = Document::default();
+        imported.apply(&mut doc, None);
+        let find = |name: &str| doc.nodes.iter().find(|n| n.name == name);
+        let folder = find("Prod").unwrap();
+        let platform = folder.platform.as_ref().unwrap();
+        assert!(!platform.auto_refresh, "an imported file must not send a login anywhere by itself");
+        assert!(matches!(&platform.auth, Auth::Saved { credential_id } if *credential_id == doc.credentials[0].id));
+        assert_eq!(find("here").unwrap().remote.as_ref().unwrap().platform_id, folder.id);
+        assert!(find("console").is_none(), "a console without its platform is nothing");
+        assert!(find("server").unwrap().remote.is_none());
     }
 
     #[test]

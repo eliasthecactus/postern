@@ -1,0 +1,24 @@
+<user-mapping>
+  <authorize username="demo" password="demo-pass">
+    <connection name="shell">
+      <protocol>ssh</protocol>
+      <param name="hostname">testbed</param>
+      <param name="port">2201</param>
+      <param name="username">demo</param>
+      <param name="password">demo-pass</param>
+    </connection>
+    <connection name="screen">
+      <protocol>vnc</protocol>
+      <param name="hostname">testbed</param>
+      <param name="port">5901</param>
+      <param name="password">demo-vnc</param>
+    </connection>
+    <connection name="nowhere">
+      <protocol>ssh</protocol>
+      <param name="hostname">testbed</param>
+      <param name="port">9</param>
+      <param name="username">demo</param>
+      <param name="password">demo-pass</param>
+    </connection>
+  </authorize>
+</user-mapping>

@@ -20,19 +20,31 @@ use crate::error::{Error, Result};
 #[derive(Debug)]
 struct Capture {
     provider: Arc<CryptoProvider>,
-    seen: Mutex<Option<Vec<u8>>>,
+    /// Knows the authorities this computer trusts.
+    system: rustls_platform_verifier::Verifier,
+    seen: Mutex<Option<Shown>>,
+}
+
+/// The certificate a server showed, and what this computer thinks of it.
+#[derive(Debug)]
+pub struct Shown {
+    pub certificate: Vec<u8>,
+    /// `None` when the system trusts it for this name.
+    pub problem: Option<String>,
 }
 
 impl ServerCertVerifier for Capture {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
+        intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        *self.seen.lock().unwrap() = Some(end_entity.to_vec());
+        let verdict = self.system.verify_server_cert(end_entity, intermediates, name, ocsp, now);
+        let problem = verdict.err().map(|e| e.to_string() + &format!(" {e:?}"));
+        *self.seen.lock().unwrap() = Some(Shown { certificate: end_entity.to_vec(), problem });
         Ok(ServerCertVerified::assertion())
     }
 
@@ -81,9 +93,11 @@ pub fn explain(problem: &str) -> &'static str {
 
 /// Finishes the handshake and returns the certificate. The caller must check it before sending
 /// anything that matters.
-pub async fn connect_unverified(stream: BoxStream, host: &str) -> Result<(TlsStream<BoxStream>, Vec<u8>)> {
+pub async fn connect_unverified(stream: BoxStream, host: &str) -> Result<(TlsStream<BoxStream>, Shown)> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let capture = Arc::new(Capture { provider: provider.clone(), seen: Mutex::default() });
+    let system = rustls_platform_verifier::Verifier::new(provider.clone())
+        .map_err(|e| Error::Internal(format!("The certificates of this computer could not be read: {e}")))?;
+    let capture = Arc::new(Capture { provider: provider.clone(), system, seen: Mutex::default() });
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| Error::Internal(e.to_string()))?
@@ -97,7 +111,7 @@ pub async fn connect_unverified(stream: BoxStream, host: &str) -> Result<(TlsStr
         .connect(name, stream)
         .await
         .map_err(|e| Error::Network(format!("TLS with {host} failed: {e}")))?;
-    let certificate = capture.seen.lock().unwrap().take();
-    let certificate = certificate.ok_or_else(|| Error::Network(format!("{host} showed no certificate.")))?;
-    Ok((stream, certificate))
+    let shown = capture.seen.lock().unwrap().take();
+    let shown = shown.ok_or_else(|| Error::Network(format!("{host} showed no certificate.")))?;
+    Ok((stream, shown))
 }

@@ -2,16 +2,29 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { call, errorOf, inApp, listenToEngine } from "./bridge";
 import { type Layout, type Side, split, viewsIn, without } from "./layout";
-import { newNode } from "./model";
-import type { Doc, Node, PendingPrompt, Settings, Status, Transfer, UiSettings } from "./types";
+import { newNode, newPlatform, PLATFORMS, PROTOCOLS } from "./model";
+import type {
+  Doc,
+  Node,
+  PendingPrompt,
+  PlatformKind,
+  Power,
+  Protocol,
+  Settings,
+  Status,
+  Transfer,
+  UiSettings,
+} from "./types";
 
-export type ViewKind = "terminal" | "rdp" | "vnc" | "files" | "tunnel";
+export type ViewKind = "terminal" | "rdp" | "vnc" | "guacamole" | "files" | "tunnel";
 export type View = {
   id: string;
   kind: ViewKind;
   node: Node;
   /** `null` for connections typed into the quick-connect box. */
   nodeId: string | null;
+  /** Another way to reach a machine of a platform than the entry says. */
+  as: { protocol?: Protocol; view?: "text" };
   state: "connecting" | "connected" | "closed" | "failed";
   message: string;
   code: string;
@@ -84,6 +97,10 @@ type State = {
   filter: string;
   broadcast: boolean;
   reach: Record<string, number | null>;
+  /** Whether machines of a platform run, as of the last refresh. */
+  power: Record<string, Power>;
+  /** Platforms that are being asked right now. */
+  asking: string[];
 };
 
 export const useStore = create<State>(() => ({
@@ -104,6 +121,8 @@ export const useStore = create<State>(() => ({
   filter: "",
   broadcast: false,
   reach: {},
+  power: {},
+  asking: [],
 }));
 
 const { getState: get, setState: set } = useStore;
@@ -171,6 +190,8 @@ export async function start() {
           editing: null,
           palette: null,
           filter: "",
+          power: {},
+          asking: [],
         }));
         break;
       case "prompt":
@@ -178,6 +199,9 @@ export async function start() {
         break;
       case "prompt-closed":
         set((s) => ({ prompts: s.prompts.filter((p) => p.id !== payload.id) }));
+        break;
+      case "platform":
+        set((s) => ({ power: { ...s.power, ...payload.power } }));
         break;
       case "transfer":
         set((s) => {
@@ -251,21 +275,38 @@ export async function deleteItems(collection: string, ids: string[]) {
 
 // Sessions
 
-const kindFor = (node: Node, view?: "sftp" | "tunnel"): ViewKind =>
-  view === "tunnel"
-    ? "tunnel"
-    : view === "sftp" || node.protocol === "sftp"
-      ? "files"
-      : node.protocol === "rdp"
-        ? "rdp"
-        : node.protocol === "vnc"
-          ? "vnc"
-          : "terminal";
+type How = "sftp" | "tunnel" | "text";
+function kindFor(node: Node, view?: How): ViewKind {
+  if (view === "tunnel") return "tunnel";
+  if (view === "sftp") return "files";
+  switch (node.protocol) {
+    case "sftp":
+      return "files";
+    case "rdp":
+    case "vnc":
+    case "guacamole":
+      return node.protocol;
+    case "proxmox":
+      return node.remote?.kind === "vm" && view !== "text" ? "vnc" : "terminal";
+    default:
+      return "terminal";
+  }
+}
 
-type OpenOptions = { view?: "sftp" | "tunnel"; side?: Side | null };
+type OpenOptions = { view?: How; protocol?: Protocol; side?: Side | null };
 
-export function open(node: Node, { view, side }: OpenOptions = {}) {
-  if (node.kind === "folder") return;
+export async function open(entry: Node, { view, protocol, side }: OpenOptions = {}) {
+  if (entry.kind === "folder") return;
+  let node = protocol ? { ...entry, protocol } : entry;
+  // Machines get their address from the platform, at the moment when it is needed.
+  if (node.remote && PROTOCOLS[node.protocol].host && (protocol || !node.host)) {
+    const host = await call<string>("platform.address", { id: node.id }).catch((e) => {
+      if (!node.host) toast(errorOf(e).message, "bad");
+      return node.host;
+    });
+    if (!host) return;
+    node = { ...node, host };
+  }
   if (node.protocol === "web") {
     if (inApp && node.id) void attempt(() => invoke("open_web", { id: node.id }));
     else if (node.web.url) window.open(node.web.url, "_blank", "noopener");
@@ -281,6 +322,7 @@ export function open(node: Node, { view, side }: OpenOptions = {}) {
     kind: kindFor(node, view),
     node,
     nodeId: node.id || null,
+    as: { protocol, view: view === "text" ? view : undefined },
     state: "connecting",
     message: "Connecting",
     code: "",
@@ -377,7 +419,8 @@ export const reconnect = (id: string) => {
   const view = get().views[id];
   if (!view) return;
   // Picks up edits made to the connection since it was opened.
-  const node = get().doc?.nodes.find((n) => n.id === view.nodeId) ?? view.node;
+  const found = get().doc?.nodes.find((n) => n.id === view.nodeId);
+  const node = found ? { ...found, protocol: view.as.protocol ?? found.protocol } : view.node;
   patchView(id, {
     node,
     attempt: view.attempt + 1,
@@ -444,6 +487,9 @@ export function edit(node: Node | null) {
 export function createNode(kind: Node["kind"], parent: string | null = null) {
   edit(newNode(kind, parent));
 }
+export function createPlatform(kind: PlatformKind, parent: string | null = null) {
+  edit({ ...newNode("folder", parent), name: PLATFORMS[kind].label, platform: newPlatform(kind) });
+}
 
 /** The folder new entries go to: the selected one, or the one around the selection. */
 export function currentFolder(): string | null {
@@ -453,14 +499,70 @@ export function currentFolder(): string | null {
 }
 
 export async function removeNodes(ids: string[]) {
-  const nodes = get().doc?.nodes.filter((n) => ids.includes(n.id)) ?? [];
-  if (!nodes.length) return;
+  // What a platform reports comes back with the next refresh, unless the platform itself goes.
+  const nodes =
+    get().doc?.nodes.filter((n) => ids.includes(n.id) && (!n.remote || ids.includes(n.remote.platformId))) ?? [];
+  if (!nodes.length) {
+    if (ids.length) toast("These entries come from their platform. Delete its folder to remove them.");
+    return;
+  }
   const folder = nodes.some((n) => n.kind === "folder");
   const title = nodes.length === 1 ? `Delete ${nodes[0].name}?` : `Delete ${nodes.length} entries?`;
   const message = `${folder ? "Everything inside goes too. " : ""}You can get it back from a vault backup.`;
   if ((await ask({ title, message, confirm: "Delete", danger: true })) === null) return;
-  await deleteItems("nodes", ids);
+  await deleteItems(
+    "nodes",
+    nodes.map((n) => n.id),
+  );
   set((s) => ({ selection: s.selection.filter((id) => !ids.includes(id)) }));
+}
+
+// Platforms
+
+export const platformOf = (node: Node) =>
+  node.remote ? get().doc?.nodes.find((n) => n.id === node.remote?.platformId)?.platform : null;
+
+/** Asks a platform what is on it. A quiet refresh gives up where a person would have to answer something. */
+export async function refreshPlatform(id: string, quiet = false) {
+  if (get().asking.includes(id)) return;
+  set((s) => ({ asking: [...s.asking, id] }));
+  try {
+    const found = await call<{ total: number; changed: number; removed: number } | null>("platform.refresh", {
+      id,
+      quiet,
+    });
+    if (found && !quiet) toast(found.total === 1 ? "One entry." : `${found.total} entries.`, "ok");
+  } catch (e) {
+    const { code, message } = errorOf(e);
+    if (!quiet && code !== "cancelled") toast(message, "bad");
+  } finally {
+    set((s) => ({ asking: s.asking.filter((x) => x !== id) }));
+  }
+}
+
+export function refreshPlatforms() {
+  for (const n of get().doc?.nodes ?? []) if (n.platform?.autoRefresh) void refreshPlatform(n.id, true);
+}
+
+export type PowerAction = "start" | "shutdown" | "reboot" | "stop";
+export async function switchPower(node: Node, action: PowerAction) {
+  if (action === "stop") {
+    const message = "This is like pulling the plug. What was not saved inside is lost.";
+    if ((await ask({ title: `Stop ${node.name} at once?`, message, confirm: "Stop", danger: true })) === null) return;
+  }
+  const done = { start: "is starting", shutdown: "is shutting down", reboot: "is restarting", stop: "was stopped" };
+  if (!(await attempt(async () => (await call("platform.power", { id: node.id, action }), true)))) return;
+  toast(`${node.name} ${done[action]}.`, "ok");
+  const platform = node.remote?.platformId;
+  // The platform needs a moment until it reports the new state.
+  if (platform) for (const wait of [1500, 8000]) setTimeout(() => void refreshPlatform(platform, true), wait);
+}
+
+export async function openConsole(node: Node, browser: boolean) {
+  await attempt(async () => {
+    if (inApp) await invoke("open_console", { id: node.id, browser });
+    else window.open(await call<string>("platform.console", { id: node.id, browser }), "_blank", "noopener");
+  });
 }
 
 export async function copyLogin(id: string, field: "username" | "password" | "totp") {

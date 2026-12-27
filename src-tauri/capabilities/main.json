@@ -8,6 +8,7 @@
     "allow-session-open",
     "allow-session-send",
     "allow-open-web",
+    "allow-open-console",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",

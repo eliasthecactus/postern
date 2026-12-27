@@ -25,6 +25,7 @@ Free and open source, for Linux, Windows and macOS.
 ## What it does
 
 - **Connects to nearly everything**: SSH, SFTP, RDP, VNC, Telnet, serial ports, web pages, local shells and external programs, in tabs and splits.
+- **Shows what is there**: the machines of Proxmox VE, vCenter and ESXi with their power switches, and the connections of Apache Guacamole.
 - **Gets logins from where they belong**: Delinea Secret Server and Platform, CyberArk, HashiCorp Vault, OpenBao, 1Password and Bitwarden. Fetched when you connect, handed back when you are done, never written down.
 - **Goes the long way round**: jump hosts behind jump hosts, SOCKS and HTTP proxies, tunnels, RD Gateway. For RDP and VNC too.
 - **Saves you typing**: a login or a jump host on a folder applies to everything in it. One-time codes answer themselves.
@@ -64,6 +65,7 @@ The vault is always encrypted (Argon2id, XChaCha20-Poly1305). Servers have to sh
 
 - Postern is young. Keep your old tool around for a while.
 - The connectors for **Delinea** and **CyberArk** were built from the public API documentation and tested against simulated servers, not real ones. [Tell us how it went](https://github.com/eliasthecactus/postern/issues) if you use them.
+- **Proxmox** support was tested against a stand-in too, and vCenter against VMware's simulator. Guacamole was tested with a real server.
 - RDP has no drive, printer or multi-monitor support yet. One switch opens such a connection in your system's own client instead.
 
 ## Build it yourself
@@ -80,4 +82,4 @@ npm install && npm run tauri dev
 
 Postern stands on [Tauri](https://tauri.app), [russh](https://github.com/Eugeny/russh), [IronRDP](https://github.com/Devolutions/IronRDP), [noVNC](https://github.com/novnc/noVNC) and [xterm.js](https://xtermjs.org). It was inspired by Royal TSX, mRemoteNG and Remote Desktop Manager, and is not connected to any of them.
 
-[MIT](LICENSE). noVNC is under the MPL 2.0.
+[MIT](LICENSE). noVNC is under the MPL 2.0, and the [Guacamole client](https://guacamole.apache.org) under the Apache License 2.0.

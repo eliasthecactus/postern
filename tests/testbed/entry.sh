@@ -147,6 +147,7 @@ run() {
   xrdp-sesman --nodaemon >/var/log/sesman.log 2>&1 &
   xrdp --nodaemon >/var/log/xrdp.log 2>&1 &
   tinyproxy -d -c /etc/tb/tinyproxy.conf >/var/log/tinyproxy.log 2>&1 &
+  python3 /proxmox.py >/var/log/proxmox.log 2>&1 &
   sockd -f /etc/tb/sockd.conf >/var/log/sockd.log 2>&1 &
   bao server -dev -dev-root-token-id=root-token -dev-listen-address=0.0.0.0:8200 >/var/log/bao.log 2>&1 &
   sleep 2

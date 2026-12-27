@@ -8,14 +8,15 @@ import {
   emptyLogin,
   inheritedFrom,
   newNode,
+  PLATFORMS,
   PROTOCOLS,
   PROVIDERS,
 } from "../lib/model";
 import { pickFile } from "../lib/platform";
-import { attempt, edit, open, reveal, saveItem, setStore, useStore } from "../lib/store";
+import { attempt, edit, open, platformOf, refreshPlatform, reveal, saveItem, setStore, useStore } from "../lib/store";
 import { SCHEMES } from "../lib/themes";
 import { descendants, orderAt, pathOf } from "../lib/tree";
-import type { Auth, Doc, Forward, Login, Node, PamRef, Protocol, SecretSummary, Via } from "../lib/types";
+import type { Auth, Doc, Forward, Login, Node, PamRef, Platform, Protocol, SecretSummary, Via } from "../lib/types";
 import {
   Button,
   IconButton,
@@ -31,7 +32,7 @@ import {
 } from "../ui/kit";
 
 type Change<T> = (patch: Partial<T>) => void;
-type Section = "general" | "login" | "route" | "options" | "tunnels" | "notes";
+type Section = "general" | "platform" | "login" | "route" | "options" | "tunnels" | "notes";
 
 export function Editor() {
   const editing = useStore((s) => s.editing);
@@ -55,9 +56,12 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
   const signsIn = !["serial", "local"].includes(protocol);
   const sections: { value: Section; label: string }[] = [
     { value: "general", label: "General" },
-    ...(folder || signsIn ? [{ value: "login" as const, label: "Login" }] : []),
+    ...(node.platform ? [{ value: "platform" as const, label: "Sign-in" }] : []),
+    ...(folder || signsIn
+      ? [{ value: "login" as const, label: node.platform ? "Login for the machines" : "Login" }]
+      : []),
     ...(folder || network ? [{ value: "route" as const, label: "Route" }] : []),
-    ...(!folder && !["web", "app", "serial"].includes(protocol)
+    ...(!folder && !["web", "app", "serial", "guacamole", "proxmox"].includes(protocol)
       ? [{ value: "options" as const, label: "Options" }]
       : []),
     ...(!folder && protocol === "ssh" ? [{ value: "tunnels" as const, label: "Tunnels" }] : []),
@@ -74,6 +78,8 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
       node.app.program ||
       (folder ? "" : PROTOCOLS[protocol].label);
     if (!name) return setError("Give this folder a name.");
+    if (node.platform && !node.platform.url.trim())
+      return setError(`Enter the address of ${PLATFORMS[node.platform.kind].label}.`);
     const order =
       node.id && node.parent === initial.parent
         ? node.order
@@ -84,6 +90,8 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
       setStore({ selection: [id] });
       reveal(node.parent);
       if (connect) open({ ...node, id, name, host: node.host.trim() });
+      if (node.platform && JSON.stringify(node.platform) !== JSON.stringify(initial.id && initial.platform))
+        void refreshPlatform(id);
     } catch (e) {
       setError(errorOf(e).message);
     }
@@ -117,6 +125,14 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
         </div>
         <div className="content">
           {current === "general" && <General node={node} change={change} doc={doc} />}
+          {current === "platform" && node.platform && (
+            <PlatformSignIn
+              node={node}
+              platform={node.platform}
+              change={(patch) => change({ platform: { ...node.platform!, ...patch } })}
+              doc={doc}
+            />
+          )}
           {current === "login" && <Access node={node} change={change} doc={doc} />}
           {current === "route" && <Route node={node} change={change} doc={doc} />}
           {current === "options" && <Options node={node} change={change} doc={doc} />}
@@ -172,12 +188,37 @@ function General({ node, change, doc }: PartProps) {
     .map((n) => ({ value: n.id, label: [...pathOf(doc.nodes, n), n.name].join(" / ") }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const info = PROTOCOLS[protocol];
+  // Consoles exist only for what a platform reported.
+  const offered = (Object.keys(PROTOCOLS) as Protocol[]).filter(
+    (p) => p !== "guacamole" && (p !== "proxmox" || platformOf(node)?.kind === "proxmox"),
+  );
   return (
     <>
-      {node.kind === "connection" && (
+      {node.platform && (
+        <>
+          <TextField
+            label={`Address of ${PLATFORMS[node.platform.kind].label}`}
+            mono
+            placeholder={PLATFORMS[node.platform.kind].urlHint}
+            value={node.platform.url}
+            hint={PLATFORMS[node.platform.kind].what}
+            onChange={(url) => change({ platform: { ...node.platform!, url } })}
+          />
+          <Switch
+            label="Keep it up to date"
+            hint="Looks for changes after unlocking and every five minutes, as long as that needs no questions."
+            checked={node.platform.autoRefresh}
+            onChange={(autoRefresh) => change({ platform: { ...node.platform!, autoRefresh } })}
+          />
+        </>
+      )}
+      {node.kind === "connection" && protocol === "guacamole" && (
+        <p className="note">Guacamole decides where this connection goes and signs in to it.</p>
+      )}
+      {node.kind === "connection" && protocol !== "guacamole" && (
         <>
           <div className="protocols" role="group" aria-label="Type">
-            {(Object.keys(PROTOCOLS) as Protocol[]).map((p) => (
+            {offered.map((p) => (
               <button key={p} type="button" aria-pressed={p === protocol} onClick={() => change({ protocol: p })}>
                 <ProtocolIcon protocol={p} size={15} />
                 {PROTOCOLS[p].label}
@@ -189,7 +230,7 @@ function General({ node, change, doc }: PartProps) {
               <TextField
                 label="Host"
                 mono
-                placeholder="server.example.com"
+                placeholder={node.remote ? "Looked up when you connect" : "server.example.com"}
                 value={node.host}
                 onChange={(host) => change({ host })}
               />
@@ -391,11 +432,17 @@ export function LoginFields({
   login,
   change,
   protocol,
+  token,
+  codes,
   reveal,
 }: {
   login: Login;
   change: Change<Login>;
   protocol?: Protocol;
+  /** The login is an API token. */
+  token?: boolean;
+  /** One-time codes make sense without the other SSH options. */
+  codes?: boolean;
   reveal?: (path: string) => Promise<string | undefined>;
 }) {
   const keys = !protocol || protocol === "ssh" || protocol === "sftp";
@@ -410,17 +457,29 @@ export function LoginFields({
   return (
     <>
       <div className={domain ? "grid-2" : ""}>
-        <TextField label="User name" value={login.username} onChange={(username) => change({ username })} />
+        <TextField
+          label={token ? "Token ID" : "User name"}
+          value={login.username}
+          onChange={(username) => change({ username })}
+        />
         {domain && (
           <TextField label="Domain (optional)" value={login.domain} onChange={(value) => change({ domain: value })} />
         )}
       </div>
       <SecretField
-        label="Password"
+        label={token ? "Secret of the token" : "Password"}
         value={login.password}
         onChange={(password) => change({ password })}
         onReveal={reveal && (() => reveal("password"))}
       />
+      {codes && !token && (
+        <SecretField
+          label="One-time code seed (TOTP, optional)"
+          hint="Without it you are asked for the code. Keeping it next to the password means one vault holds both factors."
+          value={login.totp}
+          onChange={(totp) => change({ totp })}
+        />
+      )}
       {keys && !advanced && (
         <div>
           <Button tone="quiet" onClick={() => setAdvanced(true)}>
@@ -465,18 +524,62 @@ export function LoginFields({
   );
 }
 
-function Access({ node, change, doc }: PartProps) {
+function PlatformSignIn({
+  node,
+  platform,
+  change,
+  doc,
+}: {
+  node: Node;
+  platform: Platform;
+  change: Change<Platform>;
+  doc: Doc;
+}) {
+  const { label } = PLATFORMS[platform.kind];
+  return (
+    <>
+      <p className="note">
+        For {label} itself. The machines get the login of the next page, so this one never goes to them.
+      </p>
+      <Access
+        node={{ ...node, auth: platform.auth }}
+        change={(patch) => patch.auth && change({ auth: patch.auth })}
+        doc={doc}
+        platform={platform}
+      />
+      {platform.kind === "proxmox" && (
+        <Switch
+          label="This is an API token"
+          hint="The user name is then the token ID, such as root@pam!postern, and the password its secret. The console of a node itself needs a real login."
+          checked={platform.apiToken}
+          onChange={(apiToken) => change({ apiToken })}
+        />
+      )}
+      <Switch
+        label="Allow http"
+        hint="Anyone on the way can then read the password. Without this only https is used, except on this computer."
+        checked={platform.insecure}
+        onChange={(insecure) => change({ insecure })}
+      />
+    </>
+  );
+}
+
+function Access({ node, change, doc, platform }: PartProps & { platform?: Platform }) {
   const { auth } = node;
   const source = inheritedFrom(doc, node, "auth");
   const set = (next: Auth) => change({ auth: next });
-  const modes: { value: Auth["mode"]; label: string }[] = [
+  const modes = [
     { value: "inherit", label: source ? `Same as ${source.name}` : "Same as the folder" },
     { value: "saved", label: "Saved credential" },
     { value: "pam", label: "From a PAM system or password manager" },
     { value: "inline", label: "Only for this entry" },
     { value: "prompt", label: "Ask every time" },
     { value: "none", label: "No login" },
-  ];
+  ].filter(({ value }) => !platform || !["inherit", "none"].includes(value)) as {
+    value: Auth["mode"];
+    label: string;
+  }[];
   const pick = (mode: string) => {
     if (mode === auth.mode) return;
     const username = "username" in auth ? auth.username : "";
@@ -525,12 +628,20 @@ function Access({ node, change, doc }: PartProps) {
       {auth.mode === "inline" && (
         <LoginFields
           login={auth}
-          protocol={node.kind === "folder" ? undefined : node.protocol}
+          protocol={platform ? "web" : node.kind === "folder" ? undefined : node.protocol}
+          token={platform?.apiToken}
+          codes={!!platform}
           change={(patch) => set({ ...auth, ...patch })}
           reveal={
             node.id
               ? (path) =>
-                  attempt(() => call("secret.reveal", { collection: "nodes", id: node.id, path: `auth.${path}` }))
+                  attempt(() =>
+                    call("secret.reveal", {
+                      collection: "nodes",
+                      id: node.id,
+                      path: `${platform ? "platform." : ""}auth.${path}`,
+                    }),
+                  )
               : undefined
           }
         />

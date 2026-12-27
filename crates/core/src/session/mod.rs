@@ -24,6 +24,7 @@ use crate::{
     events::{Flow, Out, Sink},
     model::*,
     net::{self, BoxStream},
+    platform,
     state::Core,
 };
 
@@ -40,8 +41,11 @@ pub enum Input {
 pub struct OpenRequest {
     pub node_id: Option<String>,
     pub node: Option<Node>,
-    /// `sftp` or `tunnel` on an SSH connection.
+    /// `sftp` or `tunnel` on an SSH connection, `text` for the serial console of a machine.
     pub view: Option<String>,
+    /// Reaches a stored entry in another way: a machine of a platform with SSH instead of its console.
+    pub protocol: Option<Protocol>,
+    pub timezone: Option<String>,
     pub cols: u32,
     pub rows: u32,
     pub width: u16,
@@ -82,6 +86,11 @@ impl Session {
         (self.sink)(Out::Bytes(bytes));
     }
 
+    /// Whether a console from Proxmox is a screen and not text.
+    fn draws(&self) -> bool {
+        self.request.view.as_deref() != Some("text") && self.node.remote.as_ref().is_some_and(|r| r.kind == "vm")
+    }
+
     pub fn progress(&self, message: &str) {
         self.event(json!({ "type": "status", "state": "connecting", "message": message }));
     }
@@ -90,7 +99,7 @@ impl Session {
         self.input.send(input).await.map_err(|_| Error::Protocol("This session has ended.".into()))
     }
 
-    fn connected(&self, core: &Core, username: &str) {
+    pub(crate) fn connected(&self, core: &Core, username: &str) {
         self.event(json!({ "type": "status", "state": "connected", "username": username }));
         *self.history.lock().unwrap() = Some(core.record_start(&self.node, username));
         if self.node.terminal.log_session
@@ -117,7 +126,7 @@ impl Session {
 impl Core {
     /// Starts connecting in the background and returns the session at once.
     pub fn open_session(self: &Arc<Self>, request: OpenRequest, sink: Sink) -> Result<Arc<Session>> {
-        let node = match (&request.node_id, &request.node) {
+        let mut node = match (&request.node_id, &request.node) {
             (Some(id), _) => self.node(id)?,
             (None, Some(node)) if self.is_unlocked() => node.clone(),
             (None, Some(_)) => return Err(Error::Locked),
@@ -125,6 +134,10 @@ impl Core {
         };
         if node.kind == NodeKind::Folder {
             return Err(Error::invalid("A folder cannot be opened as a session."));
+        }
+        if let Some(protocol) = request.protocol.filter(|p| *p != node.protocol) {
+            node.protocol = protocol;
+            node.port = None;
         }
         let (input, rx) = mpsc::channel(256);
         let session = Arc::new(Session {
@@ -169,10 +182,12 @@ impl Core {
 
     /// Keystrokes and VNC traffic from the view. A locked vault takes no input.
     pub async fn send_bytes(&self, id: &str, bytes: Vec<u8>) -> Result<()> {
-        if !self.is_unlocked() {
+        let session = self.session(id)?;
+        let answers_only = session.node.protocol == Protocol::Guacamole && platform::guacamole::keeps_alive(&bytes);
+        if !self.is_unlocked() && !answers_only {
             return Err(Error::Locked);
         }
-        self.session(id)?.send(Input::Bytes(bytes)).await
+        session.send(Input::Bytes(bytes)).await
     }
 
     /// Types the stored password into a session, for `sudo` prompts and remote lock screens.
@@ -185,6 +200,14 @@ impl Core {
         };
         let input = match session.node.protocol {
             Protocol::Rdp => Input::Json(text.chars().map(|c| json!({ "k": "char", "c": c })).collect()),
+            Protocol::Guacamole => {
+                let keys = text.chars().flat_map(|c| {
+                    let symbol = vnc::key_symbol(c).to_string();
+                    ["1", "0"].map(|down| platform::guacamole::instruction(&["key", &symbol, down]))
+                });
+                Input::Bytes(keys.collect::<String>().into_bytes())
+            }
+            Protocol::Proxmox if session.draws() => Input::Bytes(text.chars().flat_map(vnc::key_press).collect()),
             Protocol::Vnc => Input::Bytes(text.chars().flat_map(vnc::key_press).collect()),
             _ => Input::Bytes(text.as_bytes().to_vec()),
         };
@@ -205,6 +228,8 @@ impl Core {
             Protocol::Serial => serial::run(self, session, rx).await,
             Protocol::Vnc => vnc::run(self, session, rx).await,
             Protocol::Rdp => rdp::run(self, session, rx).await,
+            Protocol::Guacamole => platform::guacamole::run(self, session, rx).await,
+            Protocol::Proxmox => platform::proxmox::run(self, session, rx).await,
             Protocol::Web | Protocol::App => Err(Error::invalid("This connection opens outside a session tab.")),
         }
     }

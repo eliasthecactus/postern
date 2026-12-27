@@ -87,6 +87,7 @@ impl Core {
                 done
             }
             "key.install" => self.install_key(&p.text("sessionId")?, &p.text("credentialId")?).await,
+            method if method.starts_with("platform.") => self.platform_call(method, &p.text("id")?, &p.0).await,
             method if method.starts_with("sftp.") => self.sftp_call(method, &p).await,
             _ => {
                 // Key derivation, disk writes and the keychain block, so they leave the async threads.
@@ -283,7 +284,9 @@ impl Core {
                             break;
                         }
                     }
-                    doc.nodes.retain(|x| !gone.contains(&x.id));
+                    // The machines of a platform go with it, wherever they were moved to.
+                    let left = |n: &Node| !n.remote.as_ref().is_some_and(|r| gone.contains(&r.platform_id));
+                    doc.nodes.retain(|x| !gone.contains(&x.id) && (x.kind == NodeKind::Folder || left(x)));
                 }
                 "credentials" => doc.credentials.retain(|x| !gone.contains(&x.id)),
                 "providers" => doc.providers.retain(|x| !gone.contains(&x.id)),
@@ -310,7 +313,13 @@ impl Core {
 
     fn duplicate(&self, id: &str) -> Result<Value> {
         let copy = Node { id: new_id(), updated_at: now(), ..self.node(id)? };
-        let copy = Node { name: format!("{} copy", copy.name), order: copy.order + 1e-5, favorite: false, ..copy };
+        // A console exists only on its platform. Anything else can be a connection of its own.
+        let remote = copy.remote.clone().filter(|_| matches!(copy.protocol, Protocol::Guacamole | Protocol::Proxmox));
+        if remote.is_some() {
+            return Err(Error::invalid("This entry comes from a platform and exists once."));
+        }
+        let copy =
+            Node { name: format!("{} copy", copy.name), order: copy.order + 1e-5, favorite: false, remote, ..copy };
         let new = copy.id.clone();
         self.mutate(|doc| {
             doc.nodes.push(copy);

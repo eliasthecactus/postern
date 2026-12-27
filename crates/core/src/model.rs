@@ -48,6 +48,10 @@ pub enum Protocol {
     Local,
     Web,
     App,
+    /// A connection that a Guacamole server makes for us.
+    Guacamole,
+    /// The console of a machine, container or node on Proxmox VE.
+    Proxmox,
 }
 
 impl Protocol {
@@ -58,7 +62,7 @@ impl Protocol {
             Protocol::Vnc => Some(5900),
             Protocol::Telnet => Some(23),
             Protocol::Web => Some(443),
-            Protocol::Serial | Protocol::Local | Protocol::App => None,
+            Protocol::Serial | Protocol::Local | Protocol::App | Protocol::Guacamole | Protocol::Proxmox => None,
         }
     }
 }
@@ -89,6 +93,10 @@ pub struct Node {
     pub local: LocalOptions,
     pub web: WebOptions,
     pub app: AppOptions,
+    /// Set on a folder that shows the machines of another system.
+    pub platform: Option<Platform>,
+    /// Set on the entries inside such a folder.
+    pub remote: Option<Remote>,
     pub updated_at: i64,
 }
 
@@ -108,6 +116,47 @@ impl Node {
             Err(Error::invalid("Only http and https addresses can be opened."))
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlatformKind {
+    #[default]
+    Guacamole,
+    Proxmox,
+    /// vCenter, or a single ESXi host.
+    Vsphere,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Platform {
+    pub kind: PlatformKind,
+    pub url: String,
+    /// The login for the system itself. The login of the folder is for the machines in it, so that the
+    /// administrator's password of a hypervisor never goes to a guest.
+    pub auth: Auth,
+    /// Proxmox: the login is an API token, `user@realm!name` and its secret.
+    pub api_token: bool,
+    /// Allow http, where anyone on the way can read the password.
+    pub insecure: bool,
+    /// Look for changes after unlocking and every few minutes, as long as that needs no questions.
+    pub auto_refresh: bool,
+}
+
+/// What an entry is on the platform it came from, and what the platform last said about it. A value that
+/// still matches is replaced by the next refresh, one that was edited here stays.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Remote {
+    /// The id of the folder that is the platform.
+    pub platform_id: String,
+    pub id: String,
+    /// `vm`, `container`, `node`, `connection` or `group`.
+    pub kind: String,
+    pub name: String,
+    pub host: String,
+    pub tags: Vec<String>,
 }
 
 /// Where a connection gets its credentials.

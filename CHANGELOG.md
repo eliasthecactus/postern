@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org). A new major version m
 
 ## [Unreleased]
 
+### Platforms
+- Apache Guacamole: a folder shows the connections of your account and opens them in tabs
+- Proxmox VE: machines, containers and nodes with their consoles and power switches, with a login, one-time codes or an API token
+- vCenter and ESXi: machines with their power switches, SSH or RDP with the address from VMware Tools, and consoles in VMware's own programs
+
 ## [0.1.0] - 2026-12-27
 
 The first release.
