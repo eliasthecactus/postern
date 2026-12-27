@@ -24,7 +24,7 @@ anyhow = "1"
 bytes = "1"
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
-base64 = "0.22"
+base64 = "0.23"
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.4"
 url = "2"
