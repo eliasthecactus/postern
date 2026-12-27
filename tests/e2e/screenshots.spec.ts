@@ -174,7 +174,7 @@ test("a shared vault", async ({ page }) => {
   await theme("dark");
   const node = (await api("vault.snapshot")).nodes.find((n: { name: string }) => n.name === "Example AG");
   const id = await api("share.create", { server: "http://localhost:7443", key, name: "Example AG", me: "Olga" });
-  await api("share.fill", { id, folder: node.id, logins: false });
+  await api("share.fill", { id, folder: node.id, logins: true });
   const invite = { id, uses: 1, days: 7 };
   for (const [name, role] of [
     ["Ben", "editor"],
