@@ -140,7 +140,9 @@ async fn the_real_docker_works() {
     shell.type_text("stty size; echo $((40+2))x\n").await;
     shell.until_text("30 100").await;
     shell.until_text("42x").await;
+    // In its first moments, `docker exec` itself can miss that the size has changed.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     rig.call("session.resize", json!({ "id": shell.id(), "cols": 70, "rows": 20 })).await;
-    shell.type_text("sleep 0.3; stty size\n").await;
-    shell.until_text("20 70").await;
+    shell.type_text("until stty size | grep -q '20 70'; do sleep 0.1; done; echo $((50+1))x\n").await;
+    shell.until_text("51x").await;
 }
