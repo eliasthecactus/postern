@@ -65,7 +65,7 @@ rustls-platform-verifier = "0.7"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Desktop integration
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
