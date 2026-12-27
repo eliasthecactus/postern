@@ -4,7 +4,10 @@ mod formats;
 mod mremoteng;
 mod xml;
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +89,74 @@ impl Imported {
                 .map(|n| json!({ "name": n.name, "protocol": n.protocol, "host": n.host })).collect::<Vec<_>>(),
             "notes": self.notes,
         })
+    }
+
+    /// Makes the content safe to add: the file may come from someone else.
+    fn finish(mut self) -> Self {
+        // An export names the ids of the vault it came from. A file that is sent back with other hosts under those
+        // ids would otherwise get the saved logins that belong to them.
+        let nodes: HashSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
+        let credentials: HashSet<String> = self.credentials.iter().map(|c| c.id.clone()).collect();
+        let providers: HashSet<String> = self.providers.iter().map(|p| p.id.clone()).collect();
+        let mut missing = 0;
+        for node in &mut self.nodes {
+            let unknown = match &node.auth {
+                Auth::Saved { credential_id } => !credentials.contains(credential_id),
+                Auth::Pam { secret } => !providers.contains(&secret.provider_id),
+                _ => false,
+            };
+            if unknown {
+                node.auth = Auth::Prompt { username: String::new() };
+                missing += 1;
+            }
+            if matches!(&node.via, Via::Ssh { connection_id } if !nodes.contains(connection_id)) {
+                node.via = Via::Inherit;
+                missing += 1;
+            }
+            let gateway = &mut node.rdp.gateway.credential_id;
+            if !gateway.is_empty() && !credentials.contains(gateway.as_str()) {
+                gateway.clear();
+                missing += 1;
+            }
+        }
+        for credential in &mut self.credentials {
+            if let CredentialSource::Pam { secret } = &mut credential.source
+                && !providers.contains(&secret.provider_id)
+            {
+                secret.provider_id.clear();
+                missing += 1;
+            }
+        }
+        if missing > 0 {
+            self.note(format!(
+                "Logins and jump hosts that are not in the file, to be chosen after importing: {missing}"
+            ));
+        }
+
+        // What will happen by itself later belongs in the preview.
+        let count = |f: &dyn Fn(&Node) -> bool| self.nodes.iter().filter(|n| f(n)).count();
+        let own_forwards = |n: &Node, f: &dyn Fn(&Forward) -> bool| n.ssh.forwards.iter().any(|x| x.auto_start && f(x));
+        let open =
+            |f: &Forward| !matches!(f.bind_host.as_str(), "" | "localhost" | "::1") && !f.bind_host.starts_with("127.");
+        let found = [
+            (count(&|n| !n.ssh.startup_command.trim().is_empty()), "run a command on the server after signing in"),
+            (count(&|n| own_forwards(n, &|_| true)), "start SSH tunnels by themselves"),
+            (count(&|n| own_forwards(n, &open)), "have tunnels that other computers can use"),
+            (count(&|n| n.ssh.agent_forwarding), "let the server use your SSH agent"),
+            (count(&|n| n.ssh.legacy_algorithms), "allow outdated encryption"),
+            (
+                count(&|n| !n.app.program.is_empty() || !n.local.shell.is_empty()),
+                "start a program on this computer (you are asked before its first start)",
+            ),
+        ];
+        let addresses: Vec<String> = self.providers.iter().map(|p| p.url.clone()).filter(|u| !u.is_empty()).collect();
+        for (n, what) in found.into_iter().filter(|(n, _)| *n > 0) {
+            self.note(format!("Connections that {what}: {n}"));
+        }
+        if !addresses.is_empty() {
+            self.note(format!("Logins will be requested from {}.", addresses.join(", ")));
+        }
+        self
     }
 
     /// Adds everything below `parent`, with fresh ids so nothing existing is touched.
@@ -200,7 +271,25 @@ pub fn parse(text: &str, file_name: &str, stem: &str, password: Option<&str>) ->
     if imported.nodes.is_empty() && imported.credentials.is_empty() && imported.snippets.is_empty() {
         return Err(Error::Import("The file was read, but it contains no connections.".into()));
     }
-    Ok(imported)
+    Ok(imported.finish())
+}
+
+/// Reads a private key file. The path may come from an imported config, so it must be a small, ordinary file: a
+/// pipe would block, and on Windows a network path would sign in to a foreign server.
+pub fn read_key(path: &Path) -> Result<String> {
+    let text = path.to_string_lossy();
+    if text.starts_with("\\\\") || text.starts_with("//") {
+        return Err(Error::invalid("Keys are not read from network paths. Copy the file first."));
+    }
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return Err(Error::invalid("That is not a private key."));
+    }
+    let key = std::fs::read_to_string(path).map_err(|_| Error::invalid("That is not a private key."))?;
+    if !key.contains("PRIVATE KEY") && !key.starts_with("PuTTY-User-Key-File") {
+        return Err(Error::invalid("That is not a private key."));
+    }
+    Ok(key)
 }
 
 #[derive(Serialize, Deserialize)]

@@ -55,6 +55,7 @@ impl Core {
                 done
             }
             "session.typePassword" => {
+                self.require_unlocked()?;
                 self.type_password(&p.text("id")?).await?;
                 done
             }
@@ -64,6 +65,7 @@ impl Core {
                 done
             }
             "forward.start" => {
+                self.require_unlocked()?;
                 let session = self.session(&p.text("id")?)?;
                 forward::start(&session, &p.get::<Forward>("forward")?).await;
                 done
@@ -186,17 +188,7 @@ impl Core {
                 Ok(json!({ "code": totp.now(), "secondsLeft": totp.seconds_left() }))
             }
             "key.generate" => self.generate_key(&p.text("name")?, &p.text("username")?, &p.text("algorithm")?),
-            "key.read" => {
-                let path: PathBuf = p.get("path")?;
-                if std::fs::metadata(&path)?.len() > 64 * 1024 {
-                    return Err(Error::invalid("That file is too large for a private key."));
-                }
-                let text = std::fs::read_to_string(&path).map_err(|_| Error::invalid("That is not a private key."))?;
-                if !text.contains("PRIVATE KEY") && !text.starts_with("PuTTY-User-Key-File") {
-                    return Err(Error::invalid("That is not a private key."));
-                }
-                Ok(text.into())
-            }
+            "key.read" => Ok(import::read_key(&p.get::<PathBuf>("path")?)?.into()),
             "key.public" => Ok(self.public_key(&p.text("credentialId")?)?.into()),
             "serial.ports" => serial::ports(),
 
@@ -367,6 +359,10 @@ impl Core {
         };
         if value.is_empty() {
             return Err(Error::NotFound(format!("A stored {}", if field == "totp" { "one-time code" } else { field })));
+        }
+        // Handing it back could change the password that is about to be used.
+        if let Some(lease) = resolved.lease {
+            lease.keep();
         }
         Ok(json!({ "clearsIn": self.copy_secret(&value)? }))
     }

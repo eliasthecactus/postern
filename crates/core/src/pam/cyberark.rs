@@ -1,5 +1,7 @@
 //! CyberArk: the PVWA web services and the Central Credential Provider.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 use super::{Lease, PamClient, SecretSummary, Token, assign, expect_ok, reason, require_usable, send, text};
@@ -69,7 +71,12 @@ impl PamClient {
             .collect())
     }
 
-    pub(super) async fn pvwa_fetch(&self, id: &str, prompter: &Prompter, session: Option<&str>) -> Result<Resolved> {
+    pub(super) async fn pvwa_fetch(
+        self: &Arc<Self>,
+        id: &str,
+        prompter: &Prompter,
+        session: Option<&str>,
+    ) -> Result<Resolved> {
         if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
             return Err(Error::invalid("CyberArk account ids look like 12_34."));
         }
@@ -100,14 +107,14 @@ impl PamClient {
         let kind = text(&account["secretType"]).to_lowercase();
         assign(&mut login, if kind == "key" { "privatekey" } else { "password" }, &secret);
         let mut resolved = require_usable(login, id)?;
-        resolved.lease = Some(Lease { provider_id: self.provider.id.clone(), secret_id: id.to_owned() });
+        resolved.lease = Some(Lease::new(self, id));
         Ok(resolved)
     }
 
-    pub(super) async fn pvwa_check_in(&self, lease: &Lease) -> Result<()> {
+    pub(super) async fn pvwa_check_in(&self, secret_id: &str) -> Result<()> {
         let token = self.token.lock().await.as_ref().map(|t| t.value.clone());
         let Some(token) = token else { return Ok(()) };
-        let url = format!("{}/API/Accounts/{}/CheckIn/", self.pvwa()?, lease.secret_id);
+        let url = format!("{}/API/Accounts/{secret_id}/CheckIn/", self.pvwa()?);
         let (status, body) = send(self.http.post(url).header("Authorization", token.expose())).await?;
         // Accounts without exclusive access have nothing to check in and say so with a 4xx.
         if status.is_server_error() { expect_ok(status, body, "Check-in").map(drop) } else { Ok(()) }

@@ -70,6 +70,16 @@
         log.push(`${lit > 100_000 ? "ok" : "problem"}: ${name} shows ${canvas.width} x ${canvas.height}, ${lit} pixels lit`);
       }
     }
+
+    // A terminal that comes back to the front must have a canvas of the right size.
+    row("shell").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await wait(1500);
+    document.querySelectorAll("[role=tab]")[0].click();
+    await wait(800);
+    const [canvas] = [...document.querySelectorAll(".pane:not(.hidden) .xterm-screen canvas:not(.xterm-link-layer)")];
+    const scale = canvas ? canvas.width / canvas.clientWidth : 0;
+    const right = !canvas || Math.abs(scale - devicePixelRatio) < 0.05;
+    log.push(`${right ? "ok" : "problem"}: terminal drawn at scale ${scale.toFixed(2)} on a ${devicePixelRatio} screen`);
     log.push("done");
   } catch (e) {
     log.push(`problem: ${e.message ?? JSON.stringify(e)}`, `page: ${document.body.innerText.slice(0, 400)}`);

@@ -15,6 +15,15 @@ PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
 alias ls='ls --color=auto'
 RC
   cp /home/demo/.bashrc /home/demo/.bash_profile
+  # Something to look at in the screenshots of the documentation.
+  mkdir -p /home/demo/{backups,config,logs,www}
+  printf 'server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    root /var/www/shop;\n\n    location /api/ {\n        proxy_pass http://127.0.0.1:8080;\n    }\n}\n' > /home/demo/config/nginx.conf
+  printf 'workers: 4\nlisten: 127.0.0.1:8080\n' > /home/demo/config/app.yaml
+  for day in 21 22 23 24 25 26; do
+    head -c $((day * 41373)) /dev/zero > "/home/demo/backups/shop-2026-12-$day.tar.zst"
+    touch -d "2026-12-$day 03:15" "/home/demo/backups/shop-2026-12-$day.tar.zst"
+  done
+  : > /etc/motd
   chown -R demo:demo /home/demo
   chmod 700 /home/demo/.ssh
 
@@ -35,6 +44,7 @@ GatewayPorts clientspecified
 Subsystem sftp internal-sftp
 PidFile none
 CONF
+  sed -e 's/^Port .*/Port 22/' /etc/tb/sshd_main > /etc/tb/sshd_plain
   sed -e 's/^Port .*/Port 2222/' -e 's/^ListenAddress .*/ListenAddress 127.0.0.1/' /etc/tb/sshd_main > /etc/tb/sshd_inner
 
   # 2202: password, then a one-time code, both asked by PAM.
@@ -84,10 +94,15 @@ CONF
 
   sed -i -e 's/^security_layer=.*/security_layer=tls/' -e 's|^certificate=.*|certificate=/etc/tb/tls.crt|' \
     -e 's|^key_file=.*|key_file=/etc/tb/tls.key|' /etc/xrdp/xrdp.ini
+  mkdir -p /home/demo/.icewm
+  printf 'Theme="win95/default.theme"\n' > /home/demo/.icewm/theme
+  printf 'DesktopBackgroundColor="rgb:1f/4e/5f"\nShowMailBoxStatus=0\nShowCPUStatus=0\nShowMEMStatus=0\nShowNetStatus=0\nTaskBarShowWorkspaces=0\n' > /home/demo/.icewm/prefoverride
+  chown -R demo:demo /home/demo/.icewm
   cat > /etc/xrdp/startwm.sh <<'WM'
 #!/bin/sh
-xsetroot -solid '#1f4e5f' 2>/dev/null || true
-exec xterm -geometry 90x28+40+40
+xterm -T 'System load' -fa 'DejaVu Sans Mono' -fs 17 -geometry 92x24+90+80 -bg '#10151c' -fg '#d5dbe3' -e htop &
+xterm -T 'Files' -fa 'DejaVu Sans Mono' -fs 17 -geometry 80x12+620+620 -bg white -fg black -e sh -c 'ls -la ~/backups; exec bash' &
+exec icewm-session
 WM
   chmod +x /etc/xrdp/startwm.sh
   [ -f /etc/xrdp/rsakeys.ini ] || xrdp-keygen xrdp auto >/dev/null
@@ -118,7 +133,7 @@ run() {
   chmod 1777 /tmp/.X11-unix
   rm -f /tmp/.X*-lock /var/run/xrdp/*.pid
   hostname testbed 2>/dev/null || true
-  for conf in main inner otp legacy; do /usr/sbin/sshd.pam -f "/etc/tb/sshd_$conf" -E "/var/log/sshd_$conf.log"; done
+  for conf in main plain inner otp legacy; do /usr/sbin/sshd.pam -f "/etc/tb/sshd_$conf" -E "/var/log/sshd_$conf.log"; done
   telnetd -p 2301 -l /bin/login
   Xvnc :1 -geometry 1024x700 -rfbport 5901 -SecurityTypes VncAuth -PasswordFile /etc/tb/vncpasswd &
   Xvnc :2 -geometry 900x600 -AcceptSetDesktopSize=0 -rfbport 5902 -SecurityTypes X509Plain -PlainUsers demo -pam_service vnc \

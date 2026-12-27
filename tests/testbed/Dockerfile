@@ -2,7 +2,7 @@
 FROM alpine:3.25
 RUN apk add --no-cache openssh-server-pam openssh-sftp-server openssh-client-default openssh-keygen \
       oath-toolkit-pam_oath busybox-extras tigervnc xrdp xorgxrdp xorg-server freerdp openbao \
-      tinyproxy dante-server xterm font-misc-misc font-dejavu bash openssl htop tmux xsetroot
+      tinyproxy dante-server xterm font-misc-misc font-dejavu bash openssl htop tmux icewm xsetroot
 COPY entry.sh /entry.sh
 RUN chmod +x /entry.sh && /entry.sh prepare
 EXPOSE 2201 2202 2203 2301 5901 5902 3389 3390 1080 8888 8200

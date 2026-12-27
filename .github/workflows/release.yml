@@ -38,6 +38,8 @@ jobs:
 
   build:
     needs: draft
+    # Holds the update signing key, and only version tags may use it.
+    environment: release
     permissions:
       contents: write
       id-token: write

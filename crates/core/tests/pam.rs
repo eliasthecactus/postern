@@ -31,6 +31,10 @@ fn item(slug: &str, value: &str) -> Value {
     json!({ "slug": slug, "fieldName": slug, "itemValue": value, "isFile": false, "fileAttachmentId": null })
 }
 
+async fn checked_in(server: &MockServer) -> bool {
+    server.received_requests().await.unwrap().iter().any(|r| r.url.path().ends_with("/check-in"))
+}
+
 async fn token_endpoint(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/oauth2/token"))
@@ -89,7 +93,7 @@ async fn secret_server_asks_for_a_reason_when_access_is_restricted() {
             body["checkOutEnabled"] = true.into();
             body
         }))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -105,8 +109,15 @@ async fn secret_server_asks_for_a_reason_when_access_is_restricted() {
     let resolved = client.fetch("42", &rig.core.prompter, None).await.unwrap();
     assert_eq!(resolved.login.password.expose(), "s3cret");
     assert_eq!(rig.prompts.lock().unwrap()[0]["message"], "Comment required");
-    rig.core.release(resolved.lease);
+    // A second use of the same secret ends first, and the vault is locked before the last one does.
+    let again = client.fetch("42", &rig.core.prompter, None).await.unwrap();
+    drop(again);
+    rig.call("vault.lock", json!({})).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!checked_in(&server).await, "still in use");
+    drop(resolved);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(checked_in(&server).await);
     // Dropping the server checks that the check-in arrived exactly once.
 }
 
@@ -198,12 +209,15 @@ async fn cyberark_retrieves_with_a_reason_and_checks_in() {
         .mount(&server)
         .await;
     let rig = Rig::new(answers(&[("Reason", "patching")])).await;
-    let id = rig.save("providers", provider("cyberarkPvwa", &server, json!({ "method": "ldap" }))).await;
+    let id = rig
+        .save("providers", provider("cyberarkPvwa", &server, json!({ "method": "ldap", "autoCheckIn": true })))
+        .await;
     let client = rig.core.pam_client(&id).unwrap();
     let resolved = client.fetch("12_3", &rig.core.prompter, None).await.unwrap();
     assert_eq!(resolved.login.password.expose(), "s3\"cret");
     assert_eq!((resolved.login.username.as_str(), resolved.login.domain.as_str()), ("root", "CORP"));
-    client.check_in(&resolved.lease.unwrap()).await.unwrap();
+    drop(resolved);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(login(&rig, &id, "../Users").await.is_err());
 }
 

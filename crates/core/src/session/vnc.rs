@@ -206,11 +206,22 @@ impl Rfb<'_> {
         let minor: u32 = String::from_utf8_lossy(&version[8..11]).parse().unwrap_or(8);
         let major: u32 = String::from_utf8_lossy(&version[4..7]).parse().unwrap_or(3);
         self.old = major == 3 && minor < 7;
+        // Once a server has shown a certificate, anything less may be someone in between who is after the password.
+        let node = &self.session.node;
+        let pinned = !self.core.pinned("vnc", &node.host, node.port_or_default())?.is_empty();
+        let downgraded = || {
+            Error::Protocol(
+                "This server used to prove its identity with a certificate and now does not. Someone may be in between. If the change is intended, remove the server under Settings, Known hosts.".into(),
+            )
+        };
         let reply: &[u8; 12] = match (major, minor) {
             (3, 0..=6) => b"RFB 003.003\n",
             (3, 7) => b"RFB 003.007\n",
             _ => b"RFB 003.008\n",
         };
+        if self.old && pinned {
+            return Err(downgraded());
+        }
         s.write_all(reply).await?;
         let choice = if self.old {
             s.read_u32().await? as u8
@@ -219,6 +230,9 @@ impl Rfb<'_> {
             s.read_exact(&mut offered).await?;
             if offered.is_empty() {
                 return Err(Error::Protocol(format!("The server refused the connection: {}", failure(&mut s).await)));
+            }
+            if pinned && !offered.contains(&VENCRYPT) {
+                return Err(downgraded());
             }
             let choice = [VENCRYPT, APPLE_DH, VNC_AUTH, NONE].into_iter().find(|c| offered.contains(c));
             let choice = choice.ok_or_else(|| {
@@ -274,7 +288,7 @@ pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::
     let username = resolved.login.username.clone();
     let mut rfb = Rfb { core, session, login: resolved.login, old: false };
     let signed_in = rfb.sign_in(stream).await;
-    core.release(resolved.lease);
+    drop(resolved.lease);
     let stream = signed_in?;
     session.connected(core, &username);
     session.event(json!({ "type": "rfb" }));

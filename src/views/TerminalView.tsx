@@ -3,12 +3,13 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal } from "@xterm/xterm";
+import { type IDisposable, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { isMac, keyHint, shortcut } from "../lib/keys";
+import { cleanPaste, linesRun } from "../lib/paste";
 import { openLink } from "../lib/platform";
 import {
   ask,
@@ -36,13 +37,14 @@ async function paste(terminal: Terminal) {
   if (text) await pasteText(terminal, text);
 }
 
-async function pasteText(terminal: Terminal, text: string) {
-  const lines = text.trimEnd().split(/\r\n|\r|\n/).length;
+async function pasteText(terminal: Terminal, raw: string) {
+  const text = cleanPaste(raw);
+  const lines = linesRun(text);
   // Shells with bracketed paste wait for Enter. Others would run each line at once.
-  if (lines > 1 && ui().pasteWarning && !terminal.modes.bracketedPasteMode) {
+  if (lines > 0 && ui().pasteWarning && !terminal.modes.bracketedPasteMode) {
     const answer = await ask({
-      title: `Paste ${lines} lines?`,
-      message: "Each line runs as soon as it arrives.",
+      title: lines === 1 ? "Paste a line that ends with Enter?" : `Paste ${lines} lines?`,
+      message: lines === 1 ? "It runs as soon as it arrives." : "Each line runs as soon as it arrives.",
       confirm: "Paste",
     });
     if (answer === null) return;
@@ -130,8 +132,17 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
       return false;
     });
     const type = (text: string) => send(encoder.encode(text));
+    // A server can make the terminal answer, for example with its cursor position. Such answers go back to that
+    // server only. xterm says which data came from the user, but not in its public interface.
+    let typed = false;
+    const core = (terminal as unknown as { _core: { coreService: { onUserInput(f: () => void): IDisposable } } })._core;
+    const user = core.coreService.onUserInput(() => {
+      typed = true;
+    });
     const data = terminal.onData((text) => {
-      for (const id of broadcastTargets(view.id)) (id === view.id ? type : handles.get(id)?.type)?.(text);
+      const targets = typed ? broadcastTargets(view.id) : [view.id];
+      typed = false;
+      for (const id of targets) (id === view.id ? type : handles.get(id)?.type)?.(text);
     });
     // Mouse reports in the old encoding are bytes, not text.
     const binary = terminal.onBinary((text) => send(Uint8Array.from(text, (c) => c.charCodeAt(0))));
@@ -159,7 +170,7 @@ export function TerminalView({ view, visible }: { view: View; visible: boolean }
     terminal.focus();
     return () => {
       observer.disconnect();
-      for (const d of [data, binary, resized, selected]) d.dispose();
+      for (const d of [user, data, binary, resized, selected]) d.dispose();
       handles.delete(view.id);
       terminal.dispose();
       created.current = false;

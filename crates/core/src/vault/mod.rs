@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use self::crypto::{Kdf, Key, Sealed};
@@ -57,12 +58,19 @@ impl VaultFile {
         .into_bytes()
     }
 
-    fn payload_aad(id: &str, revision: u64) -> Vec<u8> {
-        format!("{FORMAT}|{VERSION}|payload|{id}|{revision}").into_bytes()
+    /// The contents vouch for the whole header. Someone who can write the file but does not know the key cannot
+    /// slip in a cheaper key derivation or a damaged key.
+    fn payload_aad(id: &str, revision: u64, kdf: &Kdf, key: &Sealed) -> Vec<u8> {
+        let mut header = Sha256::new();
+        header.update(Self::key_aad(id, kdf));
+        header.update(format!("|{}|{}", key.nonce, key.data));
+        let header: String = header.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        format!("{FORMAT}|{VERSION}|payload|{id}|{revision}|{header}").into_bytes()
     }
 
     fn decrypt(&self, key: &Key) -> Result<Option<Document>> {
-        let Some(plain) = crypto::open(key, &self.payload, &Self::payload_aad(&self.id, self.revision))? else {
+        let aad = Self::payload_aad(&self.id, self.revision, &self.kdf, &self.key);
+        let Some(plain) = crypto::open(key, &self.payload, &aad)? else {
             return Ok(None);
         };
         serde_json::from_slice(&plain).map(Some).map_err(|_| Error::BadVault("unreadable contents".into()))
@@ -190,7 +198,7 @@ impl Vault {
         check_password(new)?;
         let _guard = self.lock_file()?;
         self.reload_if_changed()?;
-        let kdf = Kdf::with_cost(self.kdf.memory_kib, self.kdf.iterations, self.kdf.parallelism)?;
+        let kdf = Kdf::generate()?;
         let key = crypto::random_key()?;
         let wrapped = crypto::seal(&kdf.derive(new)?, key.as_ref(), &VaultFile::key_aad(&self.id, &kdf))?;
         let old = (
@@ -216,7 +224,11 @@ impl Vault {
             saved_at: now(),
             kdf: self.kdf.clone(),
             key: self.wrapped.clone(),
-            payload: crypto::seal(&self.key, &plain, &VaultFile::payload_aad(&self.id, revision))?,
+            payload: crypto::seal(
+                &self.key,
+                &plain,
+                &VaultFile::payload_aad(&self.id, revision, &self.kdf, &self.wrapped),
+            )?,
         };
         self.back_up()?;
         write_atomic(&self.path, &serde_json::to_vec(&file)?)?;
@@ -313,6 +325,37 @@ mod tests {
             matches!(&again.doc.nodes[0].auth, Auth::Inline { login } if login.password.expose() == "s3cr3t-value")
         );
         assert!(matches!(Vault::unlock(&path, "wrong password"), Err(Error::WrongPassword)));
+    }
+
+    #[test]
+    fn a_changed_header_is_refused() {
+        let (_dir, path, mut vault) = fresh();
+        let mut other = Vault::unlock(&path, PASSWORD).unwrap();
+        other
+            .mutate(|d| {
+                d.name = "from the other device".into();
+                Ok(())
+            })
+            .unwrap();
+        let honest = fs::read(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_slice(&honest).unwrap();
+        file["kdf"]["memoryKib"] = 8.into();
+        fs::write(&path, file.to_string()).unwrap();
+        // A running app neither takes the header over nor saves it back.
+        assert!(
+            vault
+                .mutate(|d| {
+                    d.name = "mine".into();
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(vault.change_password(PASSWORD, "another password").is_err());
+        fs::write(&path, honest).unwrap();
+        vault.change_password(PASSWORD, "another password").unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["kdf"]["memoryKib"], 128 * 1024, "a new password always gets the full cost");
+        assert_eq!(Vault::unlock(&path, "another password").unwrap().doc.name, "from the other device");
     }
 
     #[test]

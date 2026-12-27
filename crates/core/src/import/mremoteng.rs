@@ -1,5 +1,7 @@
 //! mRemoteNG `confCons.xml`, including encrypted passwords and fully encrypted files.
 
+use std::cell::Cell;
+
 use aes_gcm::{
     AesGcm, KeyInit,
     aead::{Aead, Payload, consts::U16},
@@ -18,15 +20,22 @@ use crate::{
 /// What mRemoteNG uses when no password is set.
 const DEFAULT_PASSWORD: &str = "mR3m";
 
+/// mRemoteNG itself offers up to 50'000 rounds. The limits keep a hostile file from blocking the app for hours.
+const MAX_ITERATIONS: u32 = 1_000_000;
+const MAX_WORK: u64 = 300_000_000;
+
 struct Cipher<'a> {
     password: &'a str,
     iterations: u32,
+    /// Rounds left for the whole file. Every password has its own salt, so each one costs the full number.
+    budget: Cell<u64>,
 }
 
 impl Cipher<'_> {
     /// Layout: 16 bytes salt, 16 bytes nonce, ciphertext, 16 bytes tag. The salt is also the AAD.
     fn decrypt(&self, text: &str) -> Option<String> {
         let raw = B64.decode(text.trim()).ok().filter(|r| r.len() >= 48)?;
+        self.budget.set(self.budget.get().checked_sub(self.iterations.into())?);
         let (salt, rest) = raw.split_at(16);
         let (nonce, data) = rest.split_at(16);
         let mut key = [0u8; 32];
@@ -46,8 +55,13 @@ pub fn read(root: &Element, password: Option<&str>) -> Result<Imported> {
             engine.0, engine.1
         )));
     }
-    let iterations = root.attr("KdfIterations").parse().unwrap_or(1000).clamp(1, 10_000_000);
-    let cipher = Cipher { password: password.unwrap_or(DEFAULT_PASSWORD), iterations };
+    let iterations = root.attr("KdfIterations").parse().unwrap_or(1000).max(1);
+    if iterations > MAX_ITERATIONS {
+        return Err(Error::Import(format!(
+            "The file asks for {iterations} rounds per password, which is not plausible."
+        )));
+    }
+    let cipher = Cipher { password: password.unwrap_or(DEFAULT_PASSWORD), iterations, budget: Cell::new(MAX_WORK) };
     // "Protected" holds a known text, which tells whether the password is right.
     let protected = root.attr("Protected");
     if !protected.is_empty() && cipher.decrypt(protected).is_none() {
@@ -62,6 +76,9 @@ pub fn read(root: &Element, password: Option<&str>) -> Result<Imported> {
         walk(root, None, &cipher, &mut out);
     }
     link_tunnels(&mut out);
+    if cipher.budget.get() < iterations.into() {
+        return Err(Error::Import("Decrypting this file would take too long.".into()));
+    }
     Ok(out)
 }
 

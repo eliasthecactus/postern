@@ -44,8 +44,7 @@ const app: Bridge = {
 };
 
 function development(): Bridge {
-  const query = new URLSearchParams(location.search);
-  const token = encodeURIComponent(query.get("token") ?? "dev");
+  const token = __BRIDGE_TOKEN__;
   return {
     async call(method, params) {
       // Vite passes /bridge on to the engine, so everything stays on one origin.

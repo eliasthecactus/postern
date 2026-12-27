@@ -3,8 +3,10 @@ import { defineConfig } from "vitest/config";
 
 const bridge = `127.0.0.1:${process.env.POSTERN_PORT ?? 14210}`;
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react()],
+  // For the development bridge only. A build never contains one.
+  define: { __BRIDGE_TOKEN__: JSON.stringify(command === "serve" ? (process.env.POSTERN_TOKEN ?? "") : "") },
   clearScreen: false,
   server: {
     host: "127.0.0.1",
@@ -15,4 +17,4 @@ export default defineConfig({
   },
   build: { target: ["es2022", "safari15"], chunkSizeWarningLimit: 1500 },
   test: { include: ["src/**/*.test.ts"] },
-});
+}));

@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "bridge": "cargo run -p postern-devbridge",
+    "bridge": "node scripts/bridge.mjs",
     "check": "biome check . && tsc --noEmit",
     "format": "biome check --write .",
     "test": "vitest run",

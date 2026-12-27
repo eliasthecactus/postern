@@ -2,6 +2,8 @@
 //!
 //! It listens on the loopback interface, wants a token on every request, and is never part of a release.
 
+mod guard;
+
 use std::{path::PathBuf, sync::Arc};
 
 use axum::{
@@ -36,6 +38,9 @@ struct Auth {
 async fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let env = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+    // Whoever has the token can run commands here. `npm run bridge` and Playwright make up a new one every time.
+    let token = env("POSTERN_TOKEN", "");
+    assert!(token.len() >= 32, "POSTERN_TOKEN is missing. Start this with `npm run bridge`.");
     let dir = PathBuf::from(env("POSTERN_DIR", "target/devbridge"));
     std::fs::create_dir_all(&dir).expect("the data directory can be created");
     let (events, _) = broadcast::channel(256);
@@ -55,11 +60,12 @@ async fn main() {
             ticking.tick();
         }
     });
-    let app = App { core, events, token: env("POSTERN_TOKEN", "dev").into() };
+    let app = App { core, events, token: token.into() };
     let router = Router::new()
         .route("/rpc/{method}", post(rpc))
         .route("/events", any(events_socket))
         .route("/session", any(session_socket))
+        .layer(axum::middleware::from_fn(guard::only_local))
         .with_state(app);
     let address = format!("127.0.0.1:{}", env("POSTERN_PORT", "14210"));
     let listener = tokio::net::TcpListener::bind(&address).await.expect("the port is free");

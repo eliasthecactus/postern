@@ -386,19 +386,6 @@ impl Core {
         Ok(client)
     }
 
-    /// Gives a checked-out secret back in the background.
-    pub fn release(&self, lease: Option<Lease>) {
-        let Some(lease) = lease else { return };
-        let client = self.pam.lock().unwrap().get(&lease.provider_id).cloned();
-        if let Some(client) = client.filter(|c| c.provider.auto_check_in) {
-            tokio::spawn(async move {
-                if let Err(e) = client.check_in(&lease).await {
-                    tracing::warn!("check-in failed: {e}");
-                }
-            });
-        }
-    }
-
     // Server identity
 
     pub fn pinned(&self, scheme: &str, host: &str, port: u16) -> Result<Vec<KnownHost>> {

@@ -10,6 +10,7 @@ mod hashicorp;
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -26,11 +27,49 @@ use crate::{
     state::Resolved,
 };
 
-/// A check-out that should be handed back when the session ends.
-#[derive(Clone, Debug)]
+/// A check-out. When the last one of a secret is dropped, the secret goes back to the PAM system by itself,
+/// also after the vault was locked, and on every path that gives up early.
 pub struct Lease {
-    pub provider_id: String,
-    pub secret_id: String,
+    client: Arc<PamClient>,
+    secret_id: String,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Lease {
+    fn new(client: &Arc<PamClient>, secret_id: &str) -> Self {
+        *client.leases.lock().unwrap().entry(secret_id.to_owned()).or_default() += 1;
+        Self { client: client.clone(), secret_id: secret_id.to_owned(), runtime: tokio::runtime::Handle::current() }
+    }
+
+    /// Leaves the secret checked out until the PAM system ends that itself.
+    pub fn keep(self) {
+        *self.client.leases.lock().unwrap().entry(self.secret_id.clone()).or_default() += 1;
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let client = self.client.clone();
+        let last = {
+            let mut leases = client.leases.lock().unwrap();
+            let count = leases.entry(self.secret_id.clone()).or_default();
+            *count = count.saturating_sub(1);
+            *count == 0
+        };
+        if !last || !client.provider.auto_check_in {
+            return;
+        }
+        let id = std::mem::take(&mut self.secret_id);
+        self.runtime.spawn(async move {
+            // Someone may have connected again in the meantime.
+            if client.leases.lock().unwrap().get(&id).is_some_and(|count| *count > 0) {
+                return;
+            }
+            if let Err(e) = client.check_in(&id).await {
+                tracing::warn!("check-in failed: {e}");
+            }
+        });
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -69,6 +108,8 @@ pub struct PamClient {
     token: Mutex<Option<Token>>,
     /// Secret Server base URL discovered through the Delinea Platform.
     base: Mutex<Option<String>>,
+    /// How many live connections use each checked-out secret.
+    leases: std::sync::Mutex<HashMap<String, usize>>,
 }
 
 impl PamClient {
@@ -84,7 +125,13 @@ impl PamClient {
             http = http.add_root_certificate(cert);
         }
         let http = http.build()?;
-        Ok(Self { provider, http, token: Mutex::default(), base: Mutex::default() })
+        Ok(Self {
+            provider,
+            http,
+            token: Mutex::default(),
+            base: Mutex::default(),
+            leases: std::sync::Mutex::default(),
+        })
     }
 
     /// Signs in and makes one harmless request.
@@ -112,7 +159,7 @@ impl PamClient {
         }
     }
 
-    pub async fn fetch(&self, id: &str, prompter: &Prompter, session: Option<&str>) -> Result<Resolved> {
+    pub async fn fetch(self: &Arc<Self>, id: &str, prompter: &Prompter, session: Option<&str>) -> Result<Resolved> {
         if id.trim().is_empty() {
             return Err(Error::invalid("No secret is selected for this connection."));
         }
@@ -128,10 +175,10 @@ impl PamClient {
         }
     }
 
-    pub async fn check_in(&self, lease: &Lease) -> Result<()> {
+    async fn check_in(&self, secret_id: &str) -> Result<()> {
         match self.provider.kind {
-            ProviderKind::SecretServer | ProviderKind::DelineaPlatform => self.delinea_check_in(lease).await,
-            ProviderKind::CyberarkPvwa => self.pvwa_check_in(lease).await,
+            ProviderKind::SecretServer | ProviderKind::DelineaPlatform => self.delinea_check_in(secret_id).await,
+            ProviderKind::CyberarkPvwa => self.pvwa_check_in(secret_id).await,
             _ => Ok(()),
         }
     }

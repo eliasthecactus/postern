@@ -69,4 +69,5 @@ quick-xml = "0.43"
 csv = "1"
 
 [dev-dependencies]
+rand = "0.10"
 wiremock = "0.6"

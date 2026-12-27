@@ -31,6 +31,8 @@ use crate::{
 };
 
 const MAX_JUMPS: usize = 8;
+/// How often a server may come back with more questions during one sign-in.
+const MAX_ROUNDS: usize = 10;
 
 /// An authenticated connection. Tabs, tunnels and jump hosts share it.
 pub struct SshConn {
@@ -38,20 +40,11 @@ pub struct SshConn {
     /// Remote forwards: the port the server listens on, and where its connections go.
     pub(super) remote: RemoteForwards,
     pub username: String,
-    lease: Mutex<Option<crate::pam::Lease>>,
-    core: Arc<Core>,
+    /// The PAM check-out goes back when the last tab lets go of the connection.
+    _lease: Option<crate::pam::Lease>,
 }
 
 pub(super) type RemoteForwards = Arc<Mutex<HashMap<u32, (String, u16)>>>;
-
-impl Drop for SshConn {
-    fn drop(&mut self) {
-        // Dropped from async context in practice. Without a runtime there is nothing to check in.
-        if tokio::runtime::Handle::try_current().is_ok() {
-            self.core.release(self.lease.lock().unwrap().take());
-        }
-    }
-}
 
 impl SshConn {
     pub fn is_closed(&self) -> bool {
@@ -273,16 +266,9 @@ impl Core {
         }
         if let Err(e) = self.authenticate(&mut handle, node, &login, session).await {
             let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-            self.release(resolved.lease);
             return Err(e);
         }
-        let conn = Arc::new(SshConn {
-            handle,
-            remote,
-            username: login.username.clone(),
-            lease: Mutex::new(resolved.lease),
-            core: self.clone(),
-        });
+        let conn = Arc::new(SshConn { handle, remote, username: login.username.clone(), _lease: resolved.lease });
         if !node.id.is_empty() {
             let mut connections = self.connections.lock().unwrap();
             connections.retain(|_, c| c.strong_count() > 0);
@@ -396,7 +382,7 @@ impl Core {
     ) -> Result<bool> {
         let mut reply = handle.authenticate_keyboard_interactive_start(login.username.as_str(), None).await?;
         let mut password_used = false;
-        loop {
+        for _ in 0..MAX_ROUNDS {
             let (name, instructions, prompts) = match reply {
                 Kbd::Success => return Ok(true),
                 Kbd::Failure { remaining_methods, .. } => {
@@ -426,14 +412,17 @@ impl Core {
                     .filter(|(i, _)| answers[*i].is_none())
                     .map(|(i, p)| Field {
                         name: i.to_string(),
-                        label: p.prompt.trim().trim_end_matches(':').to_owned(),
+                        label: remote_text(&p.prompt, 100).trim_end_matches(':').to_owned(),
                         secret: !p.echo,
                         value: String::new(),
                         optional: true,
                     })
                     .collect();
-                let title = if name.is_empty() { format!("{} asks", node.host) } else { name };
-                let typed = self.prompter.fields(session, &title, &instructions, fields).await?;
+                // The words are the server's, and must not pass for a question of ours.
+                let title = format!("{} asks", node.host);
+                let said = remote_text(&format!("{name}\n{instructions}"), 500);
+                let message = if said.is_empty() { said } else { format!("The server says: \"{said}\"") };
+                let typed = self.prompter.fields(session, &title, &message, fields).await?;
                 for (i, value) in typed {
                     if let Some(slot) = i.parse::<usize>().ok().and_then(|i| answers.get_mut(i)) {
                         *slot = Some(value);
@@ -443,6 +432,7 @@ impl Core {
             let answers = answers.into_iter().map(Option::unwrap_or_default).collect();
             reply = handle.authenticate_keyboard_interactive_respond(answers).await?;
         }
+        Err(Error::Auth("The server kept asking without an end.".into()))
     }
 
     async fn decode_key(
@@ -475,6 +465,12 @@ impl Core {
         }
         Err(Error::Auth("The private key could not be decrypted.".into()))
     }
+}
+
+/// Text of the server for a dialog: no control characters, and not endless.
+fn remote_text(text: &str, limit: usize) -> String {
+    let clean: String = text.chars().filter(|c| *c == '\n' || !c.is_control()).take(limit).collect();
+    clean.trim().to_owned()
 }
 
 /// Notes which methods are left after a refusal or a first factor.

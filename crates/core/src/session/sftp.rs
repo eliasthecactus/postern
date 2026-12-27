@@ -19,6 +19,9 @@ use crate::{
 };
 
 const EDIT_LIMIT: u64 = 2 * 1024 * 1024;
+/// A hostile server could otherwise invent folders without an end.
+const MAX_ENTRIES: usize = 500_000;
+const MAX_DEPTH: usize = 100;
 const CHUNK: usize = 128 * 1024;
 
 impl From<russh_sftp::client::error::Error> for Error {
@@ -141,11 +144,14 @@ pub async fn remove(session: &Session, paths: &[String]) -> Result<()> {
 pub async fn read_text(session: &Session, path: &str) -> Result<serde_json::Value> {
     let sftp = channel(session).await?;
     let meta = sftp.metadata(path).await?;
-    if meta.size.unwrap_or(0) > EDIT_LIMIT {
+    // The size the server names is only a claim.
+    let mut raw = Vec::new();
+    sftp.open(path).await?.take(EDIT_LIMIT + 1).read_to_end(&mut raw).await?;
+    if raw.len() as u64 > EDIT_LIMIT {
         return Err(Error::invalid("Files over 2 MB have to be downloaded."));
     }
-    let text = String::from_utf8(sftp.read(path).await?)
-        .map_err(|_| Error::invalid("This is not a UTF-8 text file. Download it instead."))?;
+    let text =
+        String::from_utf8(raw).map_err(|_| Error::invalid("This is not a UTF-8 text file. Download it instead."))?;
     Ok(json!({ "text": text, "modified": meta.mtime }))
 }
 
@@ -164,11 +170,26 @@ pub async fn write_text(session: &Session, path: &str, text: &str, modified: Opt
 
 /// Accepts only a plain file name. A hostile server could otherwise write outside the chosen folder.
 fn safe_name(name: &str) -> Result<&str> {
-    let reserved = cfg!(windows) && name.contains([':', '<', '>', '"', '|', '?', '*']);
+    let reserved = cfg!(windows) && reserved_on_windows(name);
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0']) || reserved {
         return Err(Error::invalid(format!("The server sent an unsafe file name: {name:?}")));
     }
     Ok(name)
+}
+
+/// Names Windows gives a meaning of its own: `CON` is the console, `a:b` a hidden stream, and `x.` is `x`.
+fn reserved_on_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "123456789¹²³".contains(c)))
+    };
+    name.contains([':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+        || name.ends_with(['.', ' '])
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 struct Progress<'a> {
@@ -249,7 +270,12 @@ async fn get_all(session: &Session, sources: &[String], target: &Path, progress:
         let name = safe_name(source.trim_end_matches('/').rsplit('/').next().unwrap_or_default())?;
         queue.push((source.clone(), target.join(name), true));
     }
+    let mut seen = 0;
     while let Some((remote, local, picked)) = queue.pop() {
+        seen += 1;
+        if seen + queue.len() > MAX_ENTRIES || local.components().count() > target.components().count() + MAX_DEPTH {
+            return Err(Error::invalid("This folder is too large or too deep to download in one go."));
+        }
         // What the user picked may be a link. Links found inside folders are skipped, they can loop.
         let meta = sftp.symlink_metadata(remote.as_str()).await?;
         let meta = if kind_of(&meta) == "link" && picked { sftp.metadata(remote.as_str()).await? } else { meta };
@@ -365,7 +391,12 @@ mod tests {
             assert!(safe_name(bad).is_err(), "{bad:?}");
         }
         assert_eq!(safe_name("notes (1).txt").unwrap(), "notes (1).txt");
-        assert_eq!(safe_name("...").unwrap(), "...");
+        for bad in ["CON", "nul.txt", "Com1.log", "lpt9", "a:b", "report.", "report ", "aux .c"] {
+            assert!(reserved_on_windows(bad), "{bad:?}");
+        }
+        for good in ["console.log", "com10", "common", "null", "a.con", ".profile"] {
+            assert!(!reserved_on_windows(good), "{good:?}");
+        }
     }
 
     #[tokio::test]

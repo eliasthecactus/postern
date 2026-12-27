@@ -438,8 +438,8 @@ pub fn ssh_config(text: &str, home: Option<&Path>) -> Imported {
             let mut account = Login { username: get("user"), use_agent: true, ..Login::default() };
             if let Some(path) = all("identityfile").first() {
                 let path = path.strip_prefix("~/").and_then(|p| home.map(|h| h.join(p))).unwrap_or_else(|| path.into());
-                match std::fs::read_to_string(&path) {
-                    Ok(key) if key.contains("PRIVATE KEY") => {
+                match super::read_key(&path) {
+                    Ok(key) => {
                         account.private_key = key.into();
                         out.note("Private keys named in the config are copied into the encrypted vault.");
                     }

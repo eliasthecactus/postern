@@ -14,9 +14,16 @@ use crate::{
 impl Core {
     /// Asks once before a program named in the vault runs. Vaults can be shared or imported, so
     /// opening a connection must not be a way to run something unseen.
-    pub async fn confirm_program(&self, program: &str, args: &[String], session: Option<&str>) -> Result<()> {
+    pub async fn confirm_program(
+        &self,
+        program: &str,
+        args: &[String],
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<()> {
         let command = std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>();
-        let digest = Sha256::digest(serde_json::to_vec(&command)?);
+        // The folder counts too: "make" means something else in another place.
+        let digest = Sha256::digest(serde_json::to_vec(&(&command, folder))?);
         let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let trusted = |s: &crate::state::Settings| s.trusted_programs.contains(&key);
         if trusted(&self.settings()) {
@@ -25,7 +32,7 @@ impl Core {
         let prompt = Prompt::Confirm {
             title: "Run this program?".into(),
             message: "This connection starts a program on your computer. You are asked once per command.".into(),
-            detail: command.join(" "),
+            detail: shown(&command, folder),
         };
         if self.prompter.ask(session, prompt).await? != serde_json::Value::Bool(true) {
             return Err(Error::Cancelled);
@@ -40,7 +47,7 @@ impl Core {
                 if program.is_empty() {
                     return Err(Error::invalid("Enter a program for this connection."));
                 }
-                self.confirm_program(program, &node.app.args, None).await?;
+                self.confirm_program(program, &node.app.args, "", None).await?;
                 let login = self.resolve_login(node, None).await?.login;
                 let args = node.app.args.iter().map(|a| fill(a, node, &login)).collect::<Result<Vec<_>>>()?;
                 spawn(program, &args)?;
@@ -75,6 +82,15 @@ impl Core {
             _ => Err(Error::invalid("This connection opens in a tab.")),
         }
     }
+}
+
+/// The command as it would be typed, so that it is clear where one argument ends and the next begins.
+fn shown(command: &[&str], folder: &str) -> String {
+    let plain = |s: &str| !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"');
+    let words: Vec<String> =
+        command.iter().map(|s| if plain(s) { (*s).to_owned() } else { format!("{s:?}") }).collect();
+    let place = if folder.is_empty() { String::new() } else { format!("\nin {folder}") };
+    words.join(" ") + &place
 }
 
 /// There is deliberately no `{password}`: other users can read command lines.
@@ -140,6 +156,12 @@ fn rdp_file(node: &Node, login: &Login) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_shown_without_ambiguity() {
+        assert_eq!(shown(&["ssh", "-o", "A b", ""], "/tmp/x"), "ssh -o \"A b\" \"\"\nin /tmp/x");
+        assert_eq!(shown(&["echo", "a\nrm"], ""), "echo \"a\\nrm\"");
+    }
 
     #[test]
     fn rdp_files_carry_no_password_and_no_injected_lines() {

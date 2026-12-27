@@ -5243,6 +5243,7 @@ dependencies = [
  "pbkdf2",
  "portable-pty",
  "quick-xml 0.43.0",
+ "rand 0.10.5",
  "reqwest",
  "russh",
  "russh-sftp",

@@ -333,6 +333,11 @@ async fn local_shell_runs() {
     let id = rig.save("nodes", node).await;
     let view = rig.open(term(&id));
     view.connected().await;
+    if cfg!(windows) {
+        // The Windows console asks where the cursor is and waits for the terminal to answer.
+        view.until_text("\u{1b}[6n").await;
+        view.type_text("\u{1b}[1;1R").await;
+    }
     view.type_text(if cfg!(windows) { "set /a 40+2\r\n" } else { "echo $((40+2))\n" }).await;
     view.until_text("42").await;
 }
@@ -375,6 +380,9 @@ fn rdp(port: u16, options: Value) -> Value {
             "auth": login("demo"), "rdp": with(json!({ "clipboard": false, "sound": false }), options) })
 }
 
+/// xrdp has one desktop per user, and a new client takes it over. The tests that use it take turns.
+static DESKTOP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn drawn(seen: &common::Seen) -> usize {
     seen.frames.iter().filter(|f| f[0] == 1).map(|f| f.len() - 12).sum()
 }
@@ -388,6 +396,7 @@ fn lit(seen: &common::Seen) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn rdp_over_tls_draws_and_takes_input() {
     needs_testbed!();
+    let _turn = DESKTOP.lock().await;
     let rig = Rig::new(answers(&[])).await;
     let id = rig.save("nodes", rdp(3389, json!({ "nla": false }))).await;
     let view = rig.open(json!({ "nodeId": id, "width": 1024, "height": 768, "scale": 100 }));
@@ -420,9 +429,35 @@ async fn rdp_with_nla_checks_the_certificate_and_the_password() {
     assert_eq!(end["code"], "auth", "{end}");
 }
 
+/// Someone drags the edge of the window while the desktop is drawing. The session must live through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn rdp_survives_being_resized() {
+    needs_testbed!();
+    let _turn = DESKTOP.lock().await;
+    let rig = Rig::new(answers(&[])).await;
+    let id = rig.save("nodes", rdp(3389, json!({ "nla": false }))).await;
+    let view = rig.open(json!({ "nodeId": id, "width": 1024, "height": 768, "scale": 100 }));
+    view.connected().await;
+    view.until("a desktop", |s| lit(s) > 100_000).await;
+    for step in 1..=12 {
+        let (w, h) = (1024 + step * 32, 768 + (step % 3) * 40);
+        let events = json!([{ "k": "resize", "w": w, "h": h, "scale": 100 },
+                            { "k": "move", "x": 100 + step * 20, "y": 200 + step * 10 }]);
+        rig.call("session.input", json!({ "id": view.id(), "events": events })).await;
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let events = view.state.lock().unwrap().events.clone();
+    let states: Vec<_> = events.iter().filter(|e| e["type"] == "status").map(|e| &e["state"]).collect();
+    assert_eq!(states.last().unwrap().as_str(), Some("connected"), "{events:?}");
+    let size = events.iter().rev().find(|e| e["type"] == "size").expect("a size");
+    assert_eq!(size["width"], 1024 + 12 * 32, "{events:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rdp_through_a_jump_host() {
     needs_testbed!();
+    let _turn = DESKTOP.lock().await;
     let rig = Rig::new(answers(&[])).await;
     let jump = rig.save("nodes", ssh(2201)).await;
     let via = json!({ "mode": "ssh", "connectionId": jump });

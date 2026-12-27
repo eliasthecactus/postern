@@ -89,32 +89,27 @@ fn even(size: u16) -> u16 {
 pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::Receiver<Input>) -> Result<()> {
     session.progress("Connecting");
     let mut resolved = core.resolve_login(&session.node, Some(&session.id)).await?;
-    let result = async {
-        complete_login(core, session, &mut resolved.login).await?;
-        let bridge = core.loopback_bridge(session).await?;
-        // Certificates accepted for this session only, next to the pinned ones.
-        let accepted: Arc<Mutex<HashSet<String>>> = Arc::default();
-        loop {
-            let refused: Refused = Arc::default();
-            let ended = connect(core, session, &resolved.login, bridge, &accepted, &refused, &mut rx).await;
-            let Some((endpoint, fingerprint, why)) = refused.lock().unwrap().take() else { return ended };
-            // The handshake stopped before any credential was sent. Ask, then start over.
-            let (host, port) = split_endpoint(&endpoint, session.node.port_or_default());
-            let seen = KnownHost {
-                scheme: "rdp".into(),
-                host,
-                port,
-                algorithm: "X.509".into(),
-                fingerprint: fingerprint.clone(),
-                ..KnownHost::default()
-            };
-            core.verify_identity(seen, Some(&session.id), &why).await?;
-            accepted.lock().unwrap().insert(fingerprint);
-        }
+    complete_login(core, session, &mut resolved.login).await?;
+    let bridge = core.loopback_bridge(session).await?;
+    // Certificates accepted for this session only, next to the pinned ones.
+    let accepted: Arc<Mutex<HashSet<String>>> = Arc::default();
+    loop {
+        let refused: Refused = Arc::default();
+        let ended = connect(core, session, &resolved.login, bridge, &accepted, &refused, &mut rx).await;
+        let Some((endpoint, fingerprint, why)) = refused.lock().unwrap().take() else { return ended };
+        // The handshake stopped before any credential was sent. Ask, then start over.
+        let (host, port) = split_endpoint(&endpoint, session.node.port_or_default());
+        let seen = KnownHost {
+            scheme: "rdp".into(),
+            host,
+            port,
+            algorithm: "X.509".into(),
+            fingerprint: fingerprint.clone(),
+            ..KnownHost::default()
+        };
+        core.verify_identity(seen, Some(&session.id), &why).await?;
+        accepted.lock().unwrap().insert(fingerprint);
     }
-    .await;
-    core.release(resolved.lease);
-    result
 }
 
 type Refused = Arc<Mutex<Option<(String, String, String)>>>;
@@ -198,6 +193,9 @@ async fn connect(
         .with_desktop_width(even(width))
         .with_desktop_height(even(height))
         .with_desktop_scale_factor(scale.clamp(100, 500))
+        // The old generic compression, not that of the graphics. IronRDP cannot read a compressed message while
+        // the server restarts the desktop after a resize, which is when xrdp sends some.
+        .with_compression(false)
         .with_credssp(options.nla)
         .with_tls(true)
         .with_certificate_validation(ironrdp_tls::CertificateValidation::Strict)
@@ -452,7 +450,7 @@ fn handle_input(
             return;
         }
         ViewInput::Clipboard => {
-            if let Some(formats) = clipboard.and_then(ClipboardShare::offer) {
+            if let Some(formats) = clipboard.and_then(ClipboardShare::take) {
                 let _ = input.send_clipboard(ClipboardMessage::SendInitiateCopy(formats));
             }
             return;
@@ -465,7 +463,8 @@ fn handle_input(
 }
 
 // Clipboard: text in both directions. The server may ask for the text at any time, not only on paste, so it is
-// given what was there when the user last turned to the remote desktop, and nothing that was copied since.
+// given what was there when the user last turned to the remote desktop, and nothing that was copied since. Secrets
+// copied from the vault are left out altogether. Nothing the server sends makes us read the clipboard.
 
 const UNICODE: ClipboardFormat = ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT);
 const CLIPBOARD_LIMIT: usize = 16 * 1024 * 1024;
@@ -489,12 +488,17 @@ impl ClipboardShare {
         Arc::new(Self { local, offered: Mutex::default(), from_server: Mutex::default() })
     }
 
-    /// Takes the text to offer. `None` if there is nothing new for the server.
-    fn offer(&self) -> Option<Vec<ClipboardFormat>> {
-        let text = self.local.read();
+    /// Reads the clipboard because the user turned to the desktop. `None` if there is nothing new for the server.
+    fn take(&self) -> Option<Vec<ClipboardFormat>> {
+        let text = self.local.read_to_share();
         let fresh = !text.is_empty() && text.len() < CLIPBOARD_LIMIT && text != *self.from_server.lock().unwrap();
         *self.offered.lock().unwrap() = fresh.then(|| text.into());
         fresh.then(|| vec![UNICODE])
+    }
+
+    /// What was offered already, for a server that asks again.
+    fn offered(&self) -> Vec<ClipboardFormat> {
+        self.offered.lock().unwrap().iter().map(|_| UNICODE).collect()
     }
 }
 
@@ -523,7 +527,7 @@ impl TextClipboard {
     }
 
     fn offer(&self) {
-        self.send(ClipboardMessage::SendInitiateCopy(self.shared.offer().unwrap_or_default()));
+        self.send(ClipboardMessage::SendInitiateCopy(self.shared.offered()));
     }
 }
 
@@ -583,6 +587,23 @@ impl CliprdrBackend for TextClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_asks_again_gets_nothing_new() {
+        let local = Clipboard::in_memory();
+        let shared = ClipboardShare::new(local.clone());
+        let offered = || shared.offered.lock().unwrap().as_ref().map(|t| t.to_string());
+        local.write("for the desktop").unwrap();
+        assert!(shared.offered().is_empty(), "nothing before the user turns to the desktop");
+        assert!(shared.take().is_some());
+        local.write("copied later, for something else").unwrap();
+        assert_eq!(shared.offered().len(), 1);
+        assert_eq!(offered().as_deref(), Some("for the desktop"));
+        // A password from the vault stays here even when the user turns to the desktop.
+        local.write_secret(Zeroizing::new("hunter2".into()), 0).unwrap();
+        assert!(shared.take().is_none());
+        assert_eq!(offered(), None);
+    }
 
     #[test]
     fn pixels_become_opaque_rgba() {

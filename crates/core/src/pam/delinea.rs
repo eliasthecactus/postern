@@ -1,5 +1,7 @@
 //! Delinea Secret Server, on its own or behind the Delinea Platform.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 use super::{Lease, PamClient, SecretSummary, Token, assign, expect_ok, reason, require_usable, send, text};
@@ -123,7 +125,12 @@ impl PamClient {
             .collect())
     }
 
-    pub(super) async fn delinea_fetch(&self, id: &str, prompter: &Prompter, session: Option<&str>) -> Result<Resolved> {
+    pub(super) async fn delinea_fetch(
+        self: &Arc<Self>,
+        id: &str,
+        prompter: &Prompter,
+        session: Option<&str>,
+    ) -> Result<Resolved> {
         // The id becomes part of the path, so only the numeric form is accepted.
         let id: u64 = id.trim().parse().map_err(|_| Error::invalid("Secret Server ids are numbers."))?;
         let token = self.delinea_token(prompter).await?;
@@ -173,7 +180,7 @@ impl PamClient {
         }
         let mut resolved = require_usable(login, &id.to_string())?;
         if ["checkOutEnabled", "checkoutEnabled", "checkedOut"].iter().any(|k| body[k] == true) {
-            resolved.lease = Some(Lease { provider_id: self.provider.id.clone(), secret_id: id.to_string() });
+            resolved.lease = Some(Lease::new(self, &id.to_string()));
         }
         Ok(resolved)
     }
@@ -192,11 +199,11 @@ impl PamClient {
         Ok(serde_json::from_str::<String>(&raw).unwrap_or(raw))
     }
 
-    pub(super) async fn delinea_check_in(&self, lease: &Lease) -> Result<()> {
+    pub(super) async fn delinea_check_in(&self, secret_id: &str) -> Result<()> {
         let token = self.token.lock().await.as_ref().map(|t| t.value.clone());
         let Some(token) = token else { return Ok(()) };
         let api = self.delinea_api(token.expose()).await?;
-        let url = format!("{api}/secrets/{}/check-in", lease.secret_id);
+        let url = format!("{api}/secrets/{secret_id}/check-in");
         let (status, body) = send(self.http.post(url).bearer_auth(token.expose()).json(&json!({}))).await?;
         expect_ok(status, body, "Check-in").map(drop)
     }

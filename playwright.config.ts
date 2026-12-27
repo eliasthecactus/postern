@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { defineConfig } from "@playwright/test";
 
 // The real UI and the real engine, joined by the development bridge. Sessions need `scripts/testbed.sh`.
 const port = 14310;
 const vite = 14320;
-const reuse = !process.env.CI;
+// The bridge can run commands, so only this run knows how to talk to it. The workers inherit the variable.
+process.env.POSTERN_TOKEN ??= randomUUID();
+const token = process.env.POSTERN_TOKEN;
 
 export default defineConfig({
   testDir: "tests/e2e",
@@ -17,23 +20,20 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${vite}`,
     viewport: { width: 1280, height: 800 },
-    deviceScaleFactor: 1,
     colorScheme: "dark",
     trace: "retain-on-failure",
   },
   webServer: [
     {
       command: "cargo run -q -p postern-devbridge",
-      env: { POSTERN_DIR: "target/e2e", POSTERN_PORT: String(port) },
+      env: { POSTERN_DIR: "target/e2e", POSTERN_PORT: String(port), POSTERN_TOKEN: token },
       port,
       timeout: 600_000,
-      reuseExistingServer: reuse,
     },
     {
       command: "npx vite",
-      env: { VITE_PORT: String(vite), POSTERN_PORT: String(port) },
+      env: { VITE_PORT: String(vite), POSTERN_PORT: String(port), POSTERN_TOKEN: token },
       port: vite,
-      reuseExistingServer: reuse,
     },
   ],
 });

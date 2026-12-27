@@ -254,12 +254,21 @@ impl Core {
         let (core, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
             let mut ready = Some(first);
+            let mut current: Option<tokio::task::JoinHandle<()>> = None;
             loop {
                 let accepted = tokio::select! {
                     () = session.cancel.cancelled() => return,
                     accepted = listener.accept() => accepted,
                 };
                 let Ok((mut local, _)) = accepted else { return };
+                // Other programs on this computer can reach the port too. While our client is connected they get
+                // nothing. When it reconnects, its previous connection is about to end.
+                if let Some(previous) = &mut current
+                    && tokio::time::timeout(std::time::Duration::from_secs(3), previous).await.is_err()
+                {
+                    continue;
+                }
+                current = None;
                 let _ = local.set_nodelay(true);
                 let remote = match ready.take() {
                     Some(stream) => Ok(stream),
@@ -267,12 +276,16 @@ impl Core {
                 };
                 let Ok(mut remote) = remote else { continue };
                 let cancel = session.cancel.clone();
-                tokio::spawn(async move {
+                current = Some(tokio::spawn(async move {
+                    let (mut from_local, mut to_local) = local.split();
+                    let (mut from_remote, mut to_remote) = tokio::io::split(&mut remote);
+                    // An RDP connection is over as soon as one side is.
                     tokio::select! {
                         () = cancel.cancelled() => {}
-                        _ = tokio::io::copy_bidirectional(&mut local, &mut remote) => {}
+                        _ = tokio::io::copy(&mut from_local, &mut to_remote) => {}
+                        _ = tokio::io::copy(&mut from_remote, &mut to_local) => {}
                     }
-                });
+                }));
             }
         });
         Ok(Some(port))

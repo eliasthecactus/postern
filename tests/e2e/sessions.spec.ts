@@ -17,6 +17,8 @@ test.skip(!testbed, "needs scripts/testbed.sh and POSTERN_TESTBED=1");
 
 const ssh = (name: string, more: object = {}) => connection(name, { port: 2201, auth: login(), ...more });
 
+const PASTE = process.platform === "darwin" ? "Meta+V" : "Control+Shift+V";
+
 test("a terminal types, copies, splits and broadcasts", async ({ page }) => {
   await save("nodes", ssh("web01"));
   await save("nodes", ssh("web02"));
@@ -38,6 +40,48 @@ test("a terminal types, copies, splits and broadcasts", async ({ page }) => {
   await page.locator(".pane:not(.focused) .xterm-screen").click();
   await expect.poll(() => screenText(page)).toContain("both-2");
   expect(problems).toEqual([]);
+});
+
+test("pasted text cannot run by itself", async ({ page }) => {
+  await save("nodes", ssh("web01"));
+  await openApp(page);
+  await connect(page, "web01");
+  // The hidden sequence would end the shell's bracketed paste, and the second line would run.
+  await api("clipboard.write", { text: "echo harmless\x1b[201~\necho ran-$((40+2))\n" });
+  await page.locator(".pane.focused .xterm-screen").click();
+  await page.keyboard.press(PASTE);
+  await expect.poll(() => screenText(page)).toContain("echo ran-$((40+2))");
+  await page.waitForTimeout(500);
+  expect(await screenText(page)).not.toContain("ran-42");
+  await page.keyboard.press("Control+C");
+
+  // Without bracketed paste a single line that ends with Enter would run at once, so there is a question first.
+  await page.keyboard.type("bind 'set enable-bracketed-paste off'\n");
+  await page.waitForTimeout(300);
+  await api("clipboard.write", { text: "echo again-$((40+2))\n" });
+  await page.keyboard.press(PASTE);
+  await expect(page.getByRole("dialog")).toContainText("ends with Enter");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  expect(await screenText(page)).not.toContain("again-42");
+});
+
+test("what a server makes the terminal answer goes to no other server", async ({ page }) => {
+  await save("nodes", ssh("web01"));
+  await save("nodes", ssh("web02"));
+  await openApp(page);
+  await connect(page, "web01");
+  await page.getByRole("button", { name: "Split right" }).click();
+  await page.keyboard.type("web02");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".pane-head .arch.lit")).toHaveCount(2);
+  // web02 asks for the cursor position a moment after broadcasting was turned on.
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: this is shell, not a template
+  await page.keyboard.type("sleep 2; printf '\\e[6n'; read -rs -d R x; echo asked-${#x}\n");
+  await page.getByRole("button", { name: "Type into all panes of this tab" }).click();
+  await expect.poll(() => screenText(page)).toMatch(/asked-[1-9]/);
+  await page.locator(".pane:not(.focused) .xterm-screen").click();
+  await page.waitForTimeout(300);
+  expect(await screenText(page)).not.toMatch(/\d;\d+R/);
 });
 
 test("refusing an unknown server ends the attempt", async ({ page }) => {
