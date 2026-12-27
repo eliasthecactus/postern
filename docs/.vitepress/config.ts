@@ -61,6 +61,13 @@ export default defineConfig({
         ],
       },
       {
+        text: "Working together",
+        items: [
+          { text: "Shared vaults", link: "/share/" },
+          { text: "Run the server", link: "/share/server" },
+        ],
+      },
+      {
         text: "Reference",
         items: [
           { text: "Security", link: "/security" },
@@ -74,6 +81,7 @@ export default defineConfig({
         text: "Development",
         items: [
           { text: "How it is built", link: "/develop/architecture" },
+          { text: "How shared vaults work", link: "/develop/sharing" },
           { text: "Releasing", link: "/develop/releasing" },
         ],
       },

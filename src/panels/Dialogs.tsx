@@ -100,14 +100,14 @@ function Confirm({ prompt, reply }: Of<"confirm">) {
           <p className="muted">{prompt.message}</p>
         </div>
         <div className="content">
-          <div className="fingerprint selectable">{prompt.detail}</div>
+          <div className="fingerprint lines selectable">{prompt.detail}</div>
         </div>
         <div className="actions">
           <Button autoFocus onClick={() => reply(null)}>
             Cancel
           </Button>
           <Button tone="primary" disabled={!armed} onClick={() => reply(true)}>
-            Run it
+            {prompt.confirm}
           </Button>
         </div>
       </div>
@@ -184,7 +184,7 @@ function Identity({ prompt, reply }: Of<"identity">) {
 /** The app's own questions. */
 export function Ask() {
   const question = useStore((s) => s.question);
-  return question ? <AskDialog key={question.title} question={question} /> : null;
+  return question ? <AskDialog key={question.id} question={question} /> : null;
 }
 
 function AskDialog({ question }: { question: Question }) {

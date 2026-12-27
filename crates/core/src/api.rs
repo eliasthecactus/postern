@@ -87,6 +87,7 @@ impl Core {
                 done
             }
             "key.install" => self.install_key(&p.text("sessionId")?, &p.text("credentialId")?).await,
+            method if method.starts_with("share.") => self.share_call(method, &p.0).await,
             method if method.starts_with("platform.") => self.platform_call(method, &p.text("id")?, &p.0).await,
             method if method.starts_with("sftp.") => self.sftp_call(method, &p).await,
             _ => {
@@ -127,14 +128,17 @@ impl Core {
             "vault.create" => {
                 let password = Secret::new(p.text("password")?);
                 self.create_vault(p.get("path")?, &p.text("name")?, password.expose())?;
+                self.follow_shares();
                 done
             }
             "vault.unlock" => {
                 self.unlock(Secret::new(p.text("password")?).expose())?;
+                self.follow_shares();
                 done
             }
             "vault.unlockDevice" => {
                 self.unlock_with_device()?;
+                self.follow_shares();
                 done
             }
             "vault.lock" => {
@@ -284,9 +288,7 @@ impl Core {
                             break;
                         }
                     }
-                    // The machines of a platform go with it, wherever they were moved to.
-                    let left = |n: &Node| !n.remote.as_ref().is_some_and(|r| gone.contains(&r.platform_id));
-                    doc.nodes.retain(|x| !gone.contains(&x.id) && (x.kind == NodeKind::Folder || left(x)));
+                    doc.nodes.retain(|x| !gone.contains(&x.id));
                 }
                 "credentials" => doc.credentials.retain(|x| !gone.contains(&x.id)),
                 "providers" => doc.providers.retain(|x| !gone.contains(&x.id)),
@@ -354,7 +356,7 @@ impl Core {
 
     /// Copies part of the login a connection would use, wherever it is stored.
     async fn copy_login(self: &Arc<Self>, id: &str, field: &str) -> Result<Value> {
-        let resolved = self.resolve_login(&self.node(id)?, None).await?;
+        let resolved = self.stored_login(&self.node(id)?, None).await?;
         let login = resolved.login;
         let value = match field {
             "username" => {

@@ -30,7 +30,7 @@ use crate::{
     totp::Totp,
 };
 
-const MAX_JUMPS: usize = 8;
+pub(crate) const MAX_JUMPS: usize = 8;
 /// How often a server may come back with more questions during one sign-in.
 const MAX_ROUNDS: usize = 10;
 
@@ -210,7 +210,17 @@ fn preferences(options: &SshOptions, pinned: &[KnownHost]) -> Preferred {
     preferred
 }
 
+fn connection_key(node: &Node) -> String {
+    format!("{}@{}", node.id, node.updated_at)
+}
+
 impl Core {
+    /// A connection to this entry that is open already.
+    pub(crate) fn ssh_alive(&self, node: &Node) -> Option<Arc<SshConn>> {
+        let known = self.connections.lock().unwrap().get(&connection_key(node)).and_then(std::sync::Weak::upgrade);
+        known.filter(|c| !node.id.is_empty() && !c.is_closed())
+    }
+
     /// Connects and signs in, or reuses a live connection to the same node.
     pub async fn ssh_connect(
         self: &Arc<Self>,
@@ -224,12 +234,8 @@ impl Core {
         if !matches!(node.protocol, Protocol::Ssh | Protocol::Sftp) {
             return Err(Error::invalid(format!("{} is not an SSH connection.", node.name)));
         }
-        let key = format!("{}@{}", node.id, node.updated_at);
-        if !node.id.is_empty() {
-            let alive = self.connections.lock().unwrap().get(&key).and_then(std::sync::Weak::upgrade);
-            if let Some(conn) = alive.filter(|c| !c.is_closed()) {
-                return Ok(conn);
-            }
+        if let Some(conn) = self.ssh_alive(node) {
+            return Ok(conn);
         }
         let port = node.port_or_default();
         // Boxed because dialling through a jump host comes back here.
@@ -272,7 +278,7 @@ impl Core {
         if !node.id.is_empty() {
             let mut connections = self.connections.lock().unwrap();
             connections.retain(|_, c| c.strong_count() > 0);
-            connections.insert(key, Arc::downgrade(&conn));
+            connections.insert(connection_key(node), Arc::downgrade(&conn));
         }
         Ok(conn)
     }

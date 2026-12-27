@@ -11,11 +11,12 @@ use rustls::{
     crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
-use sha2::{Digest, Sha256};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use super::{BoxStream, bare};
 use crate::error::{Error, Result};
+
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug)]
 struct Capture {
@@ -71,11 +72,7 @@ impl ServerCertVerifier for Capture {
     }
 }
 
-/// `SHA256:` followed by colon-separated hex, as certificate viewers print it.
-pub fn fingerprint(der: &[u8]) -> String {
-    let hex: Vec<String> = Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect();
-    format!("SHA256:{}", hex.join(":"))
-}
+pub use postern_share::crypto::fingerprint;
 
 /// A certificate problem in words. The original text names types of the TLS library.
 pub fn explain(problem: &str) -> &'static str {
@@ -107,11 +104,23 @@ pub async fn connect_unverified(stream: BoxStream, host: &str) -> Result<(TlsStr
     let name = ServerName::try_from(bare(host).to_owned())
         .or_else(|_| ServerName::try_from("server.invalid"))
         .map_err(|e| Error::Internal(e.to_string()))?;
-    let stream = TlsConnector::from(Arc::new(config))
-        .connect(name, stream)
+    let stream = tokio::time::timeout(PATIENCE, TlsConnector::from(Arc::new(config)).connect(name, stream))
         .await
+        .map_err(|_| Error::Network(format!("{host} accepted the connection and then said nothing.")))?
         .map_err(|e| Error::Network(format!("TLS with {host} failed: {e}")))?;
     let shown = capture.seen.lock().unwrap().take();
     let shown = shown.ok_or_else(|| Error::Network(format!("{host} showed no certificate.")))?;
     Ok((stream, shown))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_does_not_hold_us_forever() {
+        let (near, _far) = tokio::io::duplex(64);
+        let error = connect_unverified(Box::new(near), "quiet.lan").await.err().unwrap();
+        assert!(error.to_string().contains("said nothing"), "{error}");
+    }
 }

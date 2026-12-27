@@ -31,6 +31,18 @@ describe("tree", () => {
     ]);
     expect(visibleRows(nodes, new Set(["rack"])).map((r) => r.node.id)).toEqual(["site", "rack", "lost"]);
   });
+  test("what lost its folder in a shared vault stays in there", () => {
+    const team = [
+      node("team", null, { kind: "folder", share: "team" }),
+      node("lost", "gone", { share: "team" }),
+      node("mine", "gone"),
+    ];
+    expect(visibleRows(team, new Set()).map((r) => [r.node.id, r.depth])).toEqual([
+      ["mine", 0],
+      ["team", 0],
+      ["lost", 1],
+    ]);
+  });
   test("search opens the folders around a hit", () => {
     expect(visibleRows(nodes, new Set(["site"]), "rack PROD").map((r) => r.node.id)).toEqual(["site", "rack", "web"]);
     expect(visibleRows(nodes, new Set(), "nothing")).toEqual([]);

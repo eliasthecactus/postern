@@ -53,7 +53,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - run: cargo build -p postern --features tauri/custom-protocol --locked
       # Starts the real app, creates a vault in its window and uses a terminal.
       - name: Smoke test
@@ -64,6 +64,17 @@ jobs:
           else
             node tests/smoke/run.mjs "target/debug/postern$([ "$RUNNER_OS" = Windows ] && echo .exe)"
           fi
+
+  server:
+    name: server for shared vaults
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p postern-server --locked
+      - run: scripts/server-check.sh target/debug/postern-server
 
   # Every protocol against real servers in a container, first the engine alone, then through the interface.
   live:
@@ -83,7 +94,7 @@ jobs:
       - run: scripts/testbed.sh start
       - run: cargo test -p postern-core --test live --test platforms --locked
       - run: npm ci && npx playwright install --with-deps --only-shell chromium
-      - run: cargo build -p postern-devbridge --locked
+      - run: cargo build -p postern-devbridge -p postern-server --locked
       - run: npm run test:e2e
       - if: failure()
         run: docker logs postern-testbed

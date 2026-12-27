@@ -1,8 +1,19 @@
 # Changelog
 
-Versions follow [Semantic Versioning](https://semver.org). A new major version means that an older Postern cannot open the vault any more.
+Versions follow [Semantic Versioning](https://semver.org). A new major version means that an older Postern cannot open the vault any more. As long as the first number is 0, this can happen with the second one too.
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-27
+
+**Update all your computers.** A vault with something shared or a platform in it cannot be opened with 0.1.0 any more.
+
+### Shared vaults
+- Share a folder with others: what one adds, changes or removes reaches everyone, and it keeps working offline
+- Invites that work at once or only after your approval, with three roles: can use, can edit, owner
+- A login of your own on shared connections, and shared PAM systems where everyone signs in as themselves
+- Postern asks before your own login, a command or a tunnel follows a change that somebody else made
+- `postern-server`, a small server to run yourself, which stores only encrypted data
 
 ### Platforms
 - Apache Guacamole: a folder shows the connections of your account and opens them in tabs

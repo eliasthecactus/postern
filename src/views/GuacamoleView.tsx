@@ -1,8 +1,9 @@
 import Guacamole from "guacamole-common-js";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/bridge";
 import { shortcut } from "../lib/keys";
-import { ask, handles, ui, type View } from "../lib/store";
+import { handles, ui, type View } from "../lib/store";
+import { Button, SecretField, TextField } from "../ui/kit";
 import { APP_KEYS } from "./RdpView";
 import { useSession } from "./useSession";
 
@@ -12,6 +13,11 @@ const DELETE = 0xffff;
 const RETURN = 0xff0d;
 /** Meta and Super, left and right. */
 const COMMAND = [0xffe7, 0xffe8, 0xffeb, 0xffec];
+
+/** What a server may ask for while it signs in. The names are Guacamole's. */
+const ASKS: Record<string, string> = { username: "User name", password: "Password", domain: "Domain" };
+/** So often a server may ask before we believe that it will never be satisfied. */
+const ROUNDS = 3;
 
 type Client = InstanceType<typeof Guacamole.Client>;
 
@@ -42,7 +48,8 @@ export function GuacamoleView({ view }: { view: View }) {
     display.scale(Math.min(room, 1));
   };
 
-  const { send, session } = useSession(view, {
+  const [asked, setAsked] = useState<string[]>([]);
+  const { send, session, end } = useSession(view, {
     request: () => ({ ...wanted(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     onEvent: (event) => {
       if (event.type === "guacamole" && box.current) start(box.current);
@@ -63,6 +70,8 @@ export function GuacamoleView({ view }: { view: View }) {
     reader.oninstruction = (opcode, args) => tunnel.oninstruction?.(opcode, args);
     parser.current = reader;
 
+    let rounds = 0;
+    setAsked([]);
     const guac = new Guacamole.Client(tunnel);
     client.current = guac;
     const display = guac.getDisplay();
@@ -82,18 +91,12 @@ export function GuacamoleView({ view }: { view: View }) {
       };
       text.onend = () => void call("clipboard.write", { text: all }).catch(() => {});
     };
-    guac.onrequired = async (parameters) => {
-      for (const name of parameters) {
-        const answer = await ask({
-          title: `${view.node.name} asks`,
-          message: "Guacamole needs this to sign in to the server.",
-          confirm: "Continue",
-          input: { label: name, value: "", secret: /pass|key/i.test(name) },
-        });
-        const writer = new Guacamole.StringWriter(guac.createArgumentValueStream("text/plain", name));
-        writer.sendText(answer ?? "");
-        writer.sendEnd();
-      }
+    guac.onrequired = (parameters) => {
+      const names = [...new Set(parameters)];
+      if (names.some((name) => !Object.hasOwn(ASKS, name)))
+        end("failed", "Guacamole asks for something that Postern cannot send.");
+      else if (++rounds > ROUNDS) end("failed", "Guacamole keeps asking for the login.");
+      else setAsked(names);
     };
     guac.connect();
     target.focus();
@@ -150,30 +153,95 @@ export function GuacamoleView({ view }: { view: View }) {
     };
   }, [view.id]);
 
+  const answer = (values: Record<string, string>) => {
+    setAsked([]);
+    for (const name of asked) {
+      const writer = new Guacamole.StringWriter(client.current!.createArgumentValueStream("text/plain", name));
+      writer.sendText(values[name] ?? "");
+      writer.sendEnd();
+    }
+    box.current?.focus();
+  };
+
   return (
-    <div
-      ref={box}
-      className="screen guacamole"
-      tabIndex={0}
-      role="application"
-      aria-label={`Screen of ${view.node.name}`}
-      onPointerDown={(e) => e.currentTarget.focus()}
-      onKeyDownCapture={(e) => {
-        const key = shortcut(e.nativeEvent);
-        if (!key || !APP_KEYS.has(key)) return;
-        e.stopPropagation();
-        window.dispatchEvent(new KeyboardEvent("keydown", e.nativeEvent));
-      }}
-      onFocus={() => {
-        void call<string>("clipboard.read", { share: true })
-          .then((text) => {
-            if (!text || !client.current) return;
-            const writer = new Guacamole.StringWriter(client.current.createClipboardStream("text/plain"));
-            writer.sendText(text);
-            writer.sendEnd();
-          })
-          .catch(() => {});
-      }}
-    />
+    <>
+      <div
+        ref={box}
+        className="screen guacamole"
+        tabIndex={0}
+        role="application"
+        aria-label={`Screen of ${view.node.name}`}
+        onPointerDown={(e) => e.currentTarget.focus()}
+        onKeyDownCapture={(e) => {
+          const key = shortcut(e.nativeEvent);
+          if (!key || !APP_KEYS.has(key)) return;
+          e.stopPropagation();
+          window.dispatchEvent(new KeyboardEvent("keydown", e.nativeEvent));
+        }}
+        onFocus={() => {
+          void call<string>("clipboard.read", { share: true })
+            .then((text) => {
+              if (!text || !client.current) return;
+              const writer = new Guacamole.StringWriter(client.current.createClipboardStream("text/plain"));
+              writer.sendText(text);
+              writer.sendEnd();
+            })
+            .catch(() => {});
+        }}
+      />
+      {asked.length > 0 && view.state !== "failed" && view.state !== "closed" && (
+        <SignIn name={view.node.name} asked={asked} onAnswer={answer} onCancel={() => end("closed")} />
+      )}
+    </>
+  );
+}
+
+function SignIn(props: {
+  name: string;
+  asked: string[];
+  onAnswer: (values: Record<string, string>) => void;
+  onCancel: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  return (
+    <div className="overlay">
+      <form
+        className="card"
+        onSubmit={(e) => {
+          e.preventDefault();
+          props.onAnswer(values);
+        }}
+      >
+        <h2>Sign in to {props.name}</h2>
+        <p className="message">
+          The computer behind this connection asks for a login. What you enter goes to it through the Guacamole server.
+        </p>
+        {props.asked.map((name, i) =>
+          name === "password" ? (
+            <SecretField
+              key={name}
+              label={ASKS[name]}
+              autoFocus={!i}
+              value={{ $secret: values[name] ?? "" }}
+              onChange={(v) => setValues({ ...values, [name]: String(v.$secret || "") })}
+            />
+          ) : (
+            <TextField
+              key={name}
+              label={ASKS[name]}
+              autoFocus={!i}
+              value={values[name] ?? ""}
+              onChange={(value) => setValues({ ...values, [name]: value })}
+            />
+          ),
+        )}
+        <div className="row">
+          <Button type="submit" tone="primary">
+            Continue
+          </Button>
+          <Button onClick={props.onCancel}>Cancel</Button>
+        </div>
+      </form>
+    </div>
   );
 }

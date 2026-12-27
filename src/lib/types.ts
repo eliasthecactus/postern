@@ -51,6 +51,8 @@ export type Platform = {
   kind: PlatformKind;
   url: string;
   auth: Auth;
+  /** In a shared vault: a login only this vault knows. */
+  ownAuth: Auth | null;
   apiToken: boolean;
   insecure: boolean;
   autoRefresh: boolean;
@@ -111,6 +113,9 @@ export type Node = {
   app: { program: string; args: string[] };
   platform: Platform | null;
   remote: Remote | null;
+  /** The shared vault this belongs to. */
+  share: string | null;
+  ownAuth: Auth | null;
   updatedAt: number;
 };
 
@@ -119,6 +124,7 @@ export type Credential = {
   name: string;
   notes: string;
   source: ({ type: "login" } & Login) | ({ type: "pam" } & PamRef);
+  share: string | null;
   updatedAt: number;
 };
 
@@ -142,6 +148,9 @@ export type Provider = {
   namespace: string;
   caPem: string;
   autoCheckIn: boolean;
+  share: string | null;
+  /** In a shared vault: everyone signs in with their own account. */
+  ownLogin: boolean;
   updatedAt: number;
 };
 
@@ -151,6 +160,7 @@ export type Snippet = {
   body: string;
   tags: string[];
   sendEnter: boolean;
+  share: string | null;
   updatedAt: number;
 };
 
@@ -176,6 +186,32 @@ export type HistoryEntry = {
   outcome: string;
 };
 
+export type Role = "viewer" | "editor" | "owner";
+export type Member = { name: string; role: Role; since: number; active: boolean; code: string };
+export type Invite = { role: Role; approval: boolean; uses: number | null; expires: number; at: number };
+/** A vault that is shared with others. The folder at its top has the same id. */
+export type Share = {
+  id: string;
+  name: string;
+  server: string;
+  me: string;
+  /** Our own code, to compare with an owner. */
+  code: string;
+  waiting: boolean;
+  roster: { members: Record<string, Member>; invites: Record<string, Invite> };
+  /** The invites whose code is known here. */
+  invites: Record<string, Secret>;
+};
+export type JoinRequest = { id: string; name: string; at: number; code: string; role: Role };
+export type ShareState = {
+  id: string;
+  state: "connecting" | "online" | "offline" | "waiting" | "refused" | "problem" | "ended";
+  message?: string;
+  /** What could not be sent, and why. Everything else went through. */
+  stuck?: string;
+  requests?: JoinRequest[];
+};
+
 export type Doc = {
   name: string;
   nodes: Node[];
@@ -184,6 +220,7 @@ export type Doc = {
   snippets: Snippet[];
   knownHosts: KnownHost[];
   history: HistoryEntry[];
+  shares: Share[];
 };
 
 export type Status = {
@@ -225,7 +262,7 @@ export type Settings = {
 export type PromptField = { name: string; label: string; secret: boolean; value: string; optional: boolean };
 export type Prompt =
   | { type: "fields"; title: string; message: string; fields: PromptField[] }
-  | { type: "confirm"; title: string; message: string; detail: string }
+  | { type: "confirm"; title: string; message: string; detail: string; confirm: string }
   | {
       type: "identity";
       scheme: string;

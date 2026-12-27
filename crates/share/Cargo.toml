@@ -1,0 +1,22 @@
+[package]
+name = "postern-share"
+description = "What the Postern app and its server agree on: messages, the signed member list and encryption"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.23"
+chacha20poly1305 = "0.11"
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+getrandom = "0.4"
+hkdf = "0.13"
+sha2 = "0.11"
+thiserror = "2"
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }

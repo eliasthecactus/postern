@@ -224,7 +224,12 @@ async fn connect(
         let other = if options.gateway.credential_id.is_empty() {
             None
         } else {
-            Some(core.resolve_credential(&options.gateway.credential_id, Some(&session.id)).await?.login)
+            let credential_id = options.gateway.credential_id.clone();
+            core.check_reach(
+                session.node.share.as_deref(),
+                &crate::model::Auth::Saved { credential_id: credential_id.clone() },
+            )?;
+            Some(core.resolve_credential(&credential_id, Some(&session.id)).await?.login)
         };
         let via = other.as_ref().unwrap_or(login);
         let user =

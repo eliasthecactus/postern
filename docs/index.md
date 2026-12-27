@@ -21,15 +21,15 @@ features:
   - title: Set it once, on the folder
     details: A login, a jump host or a proxy on a folder applies to everything inside it.
     link: /guide/first-steps#folders-pass-things-on
-  - title: Encrypted by default
-    details: There is no mode without encryption. Argon2id and XChaCha20-Poly1305 protect the vault, and every server has to show the same key as last time.
-    link: /security
+  - title: Share with your team
+    details: Everyone has the same connections, and every change arrives at once. With invites, roles and a small server of your own that cannot read any of it.
+    link: /share/
   - title: Bring everything along
     details: Reads mRemoteNG, Royal TS and TSX, Remote Desktop Manager, PuTTY, OpenSSH, .rdp files and CSV.
     link: /guide/import
   - title: No account, no cloud
-    details: The vault is one file, and you decide where it lives. Postern sends nothing about you anywhere.
-    link: /vault-file
+    details: The vault is one file, always encrypted, and you decide where it lives. Postern sends nothing about you anywhere.
+    link: /security
 ---
 
 <img class="home-shot only-dark" src="/screens/main-dark.webp" alt="Postern with two SSH sessions side by side and the connection tree on the left" />

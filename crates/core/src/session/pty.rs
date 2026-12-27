@@ -18,7 +18,7 @@ use crate::{
 pub(super) async fn run(core: &Arc<Core>, session: &Arc<Session>, mut rx: mpsc::Receiver<Input>) -> Result<()> {
     let local = &session.node.local;
     if !local.shell.trim().is_empty() {
-        core.confirm_program(local.shell.trim(), &local.args, &local.cwd, Some(&session.id)).await?;
+        core.confirm_program(local.shell.trim(), &local.args, None, &local.cwd, Some(&session.id)).await?;
     }
     let failed = |e: anyhow::Error| Error::Io(format!("The shell could not be started: {e}"));
     let size = |cols: u32, rows: u32| PtySize {

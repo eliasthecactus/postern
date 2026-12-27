@@ -7,7 +7,7 @@ use http_body_util::Full;
 use hyper::{Method, header};
 use quick_xml::escape::escape;
 
-use super::{Access, Asker, Machine, PlatformClient, encode};
+use super::{Access, Asker, MAX_MACHINES, Machine, PlatformClient, encode, too_many};
 use crate::{
     error::{Error, Result},
     import::xml::{self, Element},
@@ -126,9 +126,15 @@ impl PlatformClient {
         loop {
             let Some(page) = answer.children.into_iter().find(|c| c.name == "returnval") else { return Ok(all) };
             let token = page.get("token").to_owned();
+            let before = all.len();
             all.extend(page.children.into_iter().filter(|c| c.name == "objects"));
-            if token.is_empty() {
+            // A page with nothing on it would let this go on forever too.
+            if token.is_empty() || all.len() == before {
                 return Ok(all);
+            }
+            // There are folders next to the machines.
+            if all.len() > 2 * MAX_MACHINES {
+                return Err(too_many());
             }
             let body = format!(
                 "<ContinueRetrievePropertiesEx xmlns=\"urn:vim25\">{this}<token>{}</token></ContinueRetrievePropertiesEx>",

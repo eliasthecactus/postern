@@ -1,6 +1,7 @@
 import { FileKey, Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { call, errorOf } from "../lib/bridge";
+import { when } from "../lib/format";
 import {
   COLORS,
   describeAuth,
@@ -13,7 +14,19 @@ import {
   PROVIDERS,
 } from "../lib/model";
 import { pickFile } from "../lib/platform";
-import { attempt, edit, open, platformOf, refreshPlatform, reveal, saveItem, setStore, useStore } from "../lib/store";
+import { isShareRoot, mayEdit, nameOf, shareAt } from "../lib/shares";
+import {
+  attempt,
+  edit,
+  onTop,
+  open,
+  platformOf,
+  refreshPlatform,
+  reveal,
+  saveItem,
+  setStore,
+  useStore,
+} from "../lib/store";
 import { SCHEMES } from "../lib/themes";
 import { descendants, orderAt, pathOf } from "../lib/tree";
 import type { Auth, Doc, Forward, Login, Node, PamRef, Platform, Protocol, SecretSummary, Via } from "../lib/types";
@@ -43,15 +56,17 @@ export function Editor() {
 
 function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
   // Older vaults may lack fields that were added later.
-  const [node, setNode] = useState<Node>(() => ({
-    ...newNode(initial.kind, initial.parent, initial.protocol),
-    ...initial,
-  }));
+  const [base] = useState<Node>(() => ({ ...newNode(initial.kind, initial.parent, initial.protocol), ...initial }));
+  const [node, setNode] = useState(base);
   const [section, setSection] = useState<Section>("general");
   const [error, setError] = useState("");
   const change: Change<Node> = (patch) => setNode((n) => ({ ...n, ...patch }));
   const folder = node.kind === "folder";
   const { protocol } = node;
+  // Machines of a shared platform are everyone's own list.
+  const share = isShareRoot(node) ? node.share : node.remote ? null : shareAt(doc, node.parent);
+  const locked = !!initial.id && !mayEdit(doc, initial.share);
+  const part = { node, change, doc, share, locked };
   const network = PROTOCOLS[protocol].host && protocol !== "app";
   const signsIn = !["serial", "local"].includes(protocol);
   const sections: { value: Section; label: string }[] = [
@@ -85,11 +100,12 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
         ? node.order
         : orderAt(doc.nodes, node.parent, null, true, new Set([node.id]));
     try {
-      const id = await saveItem("nodes", { ...node, name, host: node.host.trim(), order });
+      const item = onTop("nodes", { ...node, name, host: node.host.trim(), order }, base);
+      const id = await saveItem("nodes", item);
       edit(null);
       setStore({ selection: [id] });
-      reveal(node.parent);
-      if (connect) open({ ...node, id, name, host: node.host.trim() });
+      reveal(item.parent);
+      if (connect) open({ ...item, id });
       if (node.platform && JSON.stringify(node.platform) !== JSON.stringify(initial.id && initial.platform))
         void refreshPlatform(id);
     } catch (e) {
@@ -117,6 +133,7 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
             placeholder={folder ? "Folder name" : "Name"}
             value={node.name}
             spellCheck={false}
+            disabled={locked}
             onChange={(e) => change({ name: e.target.value })}
           />
         </div>
@@ -124,23 +141,51 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
           <Segmented label="Section" value={current} options={sections} onChange={setSection} />
         </div>
         <div className="content">
-          {current === "general" && <General node={node} change={change} doc={doc} />}
+          {locked && (
+            <p className="note">
+              You may use what is in {nameOf(doc, initial.share)}, but not change it. A login of your own is up to you.
+            </p>
+          )}
+          {current === "general" && (
+            <fieldset disabled={locked}>
+              <General {...part} />
+              {share && share !== initial.share && (
+                <p className="note">
+                  Everyone in {nameOf(doc, share)} will have this {folder ? "folder" : "connection"}, with the login
+                  that is saved in it.
+                </p>
+              )}
+              {initial.id && initial.share && <About share={initial.share} item={initial.id} />}
+            </fieldset>
+          )}
           {current === "platform" && node.platform && (
             <PlatformSignIn
-              node={node}
+              {...part}
               platform={node.platform}
               change={(patch) => change({ platform: { ...node.platform!, ...patch } })}
-              doc={doc}
             />
           )}
-          {current === "login" && <Access node={node} change={change} doc={doc} />}
-          {current === "route" && <Route node={node} change={change} doc={doc} />}
-          {current === "options" && <Options node={node} change={change} doc={doc} />}
+          {current === "login" && <Access {...part} />}
+          {current === "route" && (
+            <fieldset disabled={locked}>
+              <Route {...part} />
+            </fieldset>
+          )}
+          {current === "options" && (
+            <fieldset disabled={locked}>
+              <Options {...part} />
+            </fieldset>
+          )}
           {current === "tunnels" && (
-            <Tunnels forwards={node.ssh.forwards} onChange={(forwards) => change({ ssh: { ...node.ssh, forwards } })} />
+            <fieldset disabled={locked}>
+              <Tunnels
+                forwards={node.ssh.forwards}
+                onChange={(forwards) => change({ ssh: { ...node.ssh, forwards } })}
+              />
+            </fieldset>
           )}
           {current === "notes" && (
-            <>
+            <fieldset disabled={locked}>
               <TextArea label="Notes" rows={12} value={node.notes} onChange={(notes) => change({ notes })} />
               {!folder && (
                 <TextField
@@ -150,7 +195,7 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
                   onChange={(text) => change({ tags: text.split(",").map((t) => t.trimStart()) })}
                 />
               )}
-            </>
+            </fieldset>
           )}
         </div>
         <div className="actions">
@@ -168,7 +213,35 @@ function NodeEditor({ initial, doc }: { initial: Node; doc: Doc }) {
   );
 }
 
-type PartProps = { node: Node; change: Change<Node>; doc: Doc };
+type PartProps = {
+  node: Node;
+  change: Change<Node>;
+  doc: Doc;
+  /** The shared vault that the entry belongs to. */
+  share: string | null;
+  /** We may use the entry, but not change it. */
+  locked: boolean;
+};
+
+/** What an entry of a shared vault may refer to: only things that everyone in it has. */
+const within =
+  (share: string | null) =>
+  (item: { share: string | null }): boolean =>
+    !share || item.share === share;
+
+function About({ share, item }: { share: string; item: string }) {
+  const [last, setLast] = useState<{ by: string | null; at: number } | null>(null);
+  useEffect(() => {
+    void call("share.about", { id: share, item })
+      .then(setLast)
+      .catch(() => {});
+  }, [share, item]);
+  return last?.by ? (
+    <p className="hint">
+      Last changed by {last.by}, {when(last.at)}
+    </p>
+  ) : null;
+}
 
 function General({ node, change, doc }: PartProps) {
   const [ports, setPorts] = useState<{ device: string; label: string }[]>([]);
@@ -184,7 +257,7 @@ function General({ node, change, doc }: PartProps) {
     [doc, node.id],
   );
   const folders = doc.nodes
-    .filter((n) => n.kind === "folder" && !blocked.has(n.id))
+    .filter((n) => n.kind === "folder" && !blocked.has(n.id) && (mayEdit(doc, n.share) || n.id === node.parent))
     .map((n) => ({ value: n.id, label: [...pathOf(doc.nodes, n), n.name].join(" / ") }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const info = PROTOCOLS[protocol];
@@ -528,13 +601,8 @@ function PlatformSignIn({
   node,
   platform,
   change,
-  doc,
-}: {
-  node: Node;
-  platform: Platform;
-  change: Change<Platform>;
-  doc: Doc;
-}) {
+  ...rest
+}: Omit<PartProps, "change"> & { platform: Platform; change: Change<Platform> }) {
   const { label } = PLATFORMS[platform.kind];
   return (
     <>
@@ -542,30 +610,79 @@ function PlatformSignIn({
         For {label} itself. The machines get the login of the next page, so this one never goes to them.
       </p>
       <Access
-        node={{ ...node, auth: platform.auth }}
-        change={(patch) => patch.auth && change({ auth: patch.auth })}
-        doc={doc}
+        node={{ ...node, auth: platform.auth, ownAuth: platform.ownAuth }}
+        change={({ auth, ownAuth }) => change({ ...(auth && { auth }), ...(ownAuth !== undefined && { ownAuth }) })}
         platform={platform}
+        {...rest}
       />
-      {platform.kind === "proxmox" && (
+      <fieldset disabled={rest.locked}>
+        {platform.kind === "proxmox" && (
+          <Switch
+            label="This is an API token"
+            hint="The user name is then the token ID, such as root@pam!postern, and the password its secret. The console of a node itself needs a real login."
+            checked={platform.apiToken}
+            onChange={(apiToken) => change({ apiToken })}
+          />
+        )}
         <Switch
-          label="This is an API token"
-          hint="The user name is then the token ID, such as root@pam!postern, and the password its secret. The console of a node itself needs a real login."
-          checked={platform.apiToken}
-          onChange={(apiToken) => change({ apiToken })}
+          label="Allow http"
+          hint="Anyone on the way can then read the password. Without this only https is used, except on this computer."
+          checked={platform.insecure}
+          onChange={(insecure) => change({ insecure })}
         />
-      )}
-      <Switch
-        label="Allow http"
-        hint="Anyone on the way can then read the password. Without this only https is used, except on this computer."
-        checked={platform.insecure}
-        onChange={(insecure) => change({ insecure })}
-      />
+      </fieldset>
     </>
   );
 }
 
-function Access({ node, change, doc, platform }: PartProps & { platform?: Platform }) {
+type AccessProps = PartProps & { platform?: Platform };
+
+/** In a shared vault everyone gets the same login, or uses one that only they know. */
+function Access(props: AccessProps) {
+  const { node, change, doc, share, locked } = props;
+  if (!share) return <LoginChoice {...props} path="auth" />;
+  const own = node.ownAuth;
+  return (
+    <>
+      <Segmented
+        label="Which login"
+        value={own ? "own" : "all"}
+        options={[
+          { value: "all", label: "The same for everyone" },
+          { value: "own", label: "Only mine" },
+        ]}
+        onChange={(value) => change({ ownAuth: value === "own" ? { mode: "inline", ...emptyLogin() } : null })}
+      />
+      {own ? (
+        <>
+          <p className="hint">
+            It stays in your vault, and the others do not see it. If someone changes where it goes, Postern asks you
+            first.
+          </p>
+          <LoginChoice
+            {...props}
+            node={{ ...node, auth: own }}
+            change={(patch) => patch.auth && change({ ownAuth: patch.auth })}
+            share={null}
+            path="ownAuth"
+          />
+        </>
+      ) : locked ? (
+        <p className="note">{describeAuth(doc, node.auth)}</p>
+      ) : (
+        <>
+          <LoginChoice {...props} path="auth" />
+          {node.auth.mode === "inline" && (
+            <p className="note">Everyone in {nameOf(doc, share)} can sign in with this, and could read the password.</p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function LoginChoice({ node, change, doc, share, platform, path: field }: AccessProps & { path: "auth" | "ownAuth" }) {
+  const credentials = doc.credentials.filter(within(share));
   const { auth } = node;
   const source = inheritedFrom(doc, node, "auth");
   const set = (next: Auth) => change({ auth: next });
@@ -589,11 +706,11 @@ function Access({ node, change, doc, platform }: PartProps & { platform?: Platfo
       case "prompt":
         return set({ mode: "prompt", username });
       case "saved":
-        return set({ mode: "saved", credentialId: doc.credentials[0]?.id ?? "" });
+        return set({ mode: "saved", credentialId: credentials[0]?.id ?? "" });
       case "pam":
         return set({
           mode: "pam",
-          providerId: doc.providers[0]?.id ?? "",
+          providerId: doc.providers.find(within(share))?.id ?? "",
           secretId: "",
           label: "",
           username: "",
@@ -613,7 +730,7 @@ function Access({ node, change, doc, platform }: PartProps & { platform?: Platfo
         hint={
           auth.mode === "inherit"
             ? source
-              ? describeAuth(doc, source.auth)
+              ? describeAuth(doc, source.ownAuth ?? source.auth)
               : "No folder above sets a login, so you are asked when one is needed."
             : undefined
         }
@@ -639,7 +756,7 @@ function Access({ node, change, doc, platform }: PartProps & { platform?: Platfo
                     call("secret.reveal", {
                       collection: "nodes",
                       id: node.id,
-                      path: `${platform ? "platform." : ""}auth.${path}`,
+                      path: `${platform ? "platform." : ""}${field}.${path}`,
                     }),
                   )
               : undefined
@@ -647,35 +764,54 @@ function Access({ node, change, doc, platform }: PartProps & { platform?: Platfo
         />
       )}
       {auth.mode === "saved" &&
-        (doc.credentials.length ? (
+        (credentials.length ? (
           <SelectField
             label="Credential"
             value={auth.credentialId}
             options={[
-              ...(doc.credentials.some((c) => c.id === auth.credentialId)
+              ...(credentials.some((c) => c.id === auth.credentialId)
                 ? []
                 : [{ value: auth.credentialId, label: "Choose one" }]),
-              ...doc.credentials.map((c) => ({ value: c.id, label: c.name })),
+              ...credentials.map((c) => ({ value: c.id, label: c.name })),
             ]}
             onChange={(credentialId) => set({ mode: "saved", credentialId })}
           />
         ) : (
-          <p className="note">There are no saved credentials yet. You can add them under Credentials.</p>
+          <p className="note">
+            {share
+              ? `There are no credentials in ${nameOf(doc, share)} yet. Under Credentials you can add or share one.`
+              : "There are no saved credentials yet. You can add them under Credentials."}
+          </p>
         ))}
-      {auth.mode === "pam" && <PamFields doc={doc} secret={auth} change={(patch) => set({ ...auth, ...patch })} />}
+      {auth.mode === "pam" && (
+        <PamFields doc={doc} share={share} secret={auth} change={(patch) => set({ ...auth, ...patch })} />
+      )}
     </>
   );
 }
 
-export function PamFields({ doc, secret, change }: { doc: Doc; secret: PamRef; change: Change<PamRef> }) {
+export function PamFields({
+  doc,
+  share,
+  secret,
+  change,
+}: {
+  doc: Doc;
+  share: string | null;
+  secret: PamRef;
+  change: Change<PamRef>;
+}) {
+  const providers = doc.providers.filter(within(share));
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<SecretSummary[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const provider = doc.providers.find((p) => p.id === secret.providerId);
-  if (!doc.providers.length)
+  const provider = providers.find((p) => p.id === secret.providerId);
+  if (!providers.length)
     return (
       <p className="note">
-        No provider is set up yet. Add your Secret Server, Vault or password manager under PAM and password managers.
+        {share
+          ? `No provider belongs to ${nameOf(doc, share)} yet. Under PAM and password managers you can add or share one.`
+          : "No provider is set up yet. Add your Secret Server, Vault or password manager under PAM and password managers."}
       </p>
     );
   const info = provider && PROVIDERS[provider.kind];
@@ -693,7 +829,7 @@ export function PamFields({ doc, secret, change }: { doc: Doc; secret: PamRef; c
         value={secret.providerId}
         options={[
           ...(provider ? [] : [{ value: secret.providerId, label: "Choose one" }]),
-          ...doc.providers.map((p) => ({ value: p.id, label: p.name })),
+          ...providers.map((p) => ({ value: p.id, label: p.name })),
         ]}
         onChange={(providerId) => {
           change({ providerId, secretId: "", label: "" });
@@ -769,10 +905,12 @@ export function PamFields({ doc, secret, change }: { doc: Doc; secret: PamRef; c
 
 // Route
 
-function Route({ node, change, doc }: PartProps) {
+function Route({ node, change, doc, share }: PartProps) {
   const { via } = node;
   const source = inheritedFrom(doc, node, "via");
-  const jumps = doc.nodes.filter((n) => n.protocol === "ssh" && n.kind === "connection" && n.id !== node.id);
+  const jumps = doc.nodes.filter(
+    (n) => n.protocol === "ssh" && n.kind === "connection" && n.id !== node.id && within(share)(n),
+  );
   const set = (next: Via) => change({ via: next });
   const proxy = { host: "", port: 1080, username: "", password: { $secret: false } };
   const pick = (mode: string) => {
@@ -817,7 +955,10 @@ function Route({ node, change, doc }: PartProps) {
             hint="It may have a jump host of its own. RDP, VNC and Telnet travel through it too."
           />
         ) : (
-          <p className="note">Save an SSH connection first. Then it can be used as a jump host here.</p>
+          <p className="note">
+            Save an SSH connection {share ? `in ${nameOf(doc, share)} ` : ""}first. Then it can be used as a jump host
+            here.
+          </p>
         ))}
       {(via.mode === "socks5" || via.mode === "http") && (
         <>
@@ -864,7 +1005,7 @@ const LAYOUTS = [
   { value: "1045", label: "Polish" },
 ];
 
-function Options({ node, change, doc }: PartProps) {
+function Options({ node, change, doc, share }: PartProps) {
   const ssh = (patch: Partial<Node["ssh"]>) => change({ ssh: { ...node.ssh, ...patch } });
   const rdp = (patch: Partial<Node["rdp"]>) => change({ rdp: { ...node.rdp, ...patch } });
   const vnc = (patch: Partial<Node["vnc"]>) => change({ vnc: { ...node.vnc, ...patch } });
@@ -940,7 +1081,7 @@ function Options({ node, change, doc }: PartProps) {
               value={gateway.credentialId}
               options={[
                 { value: "", label: "Same as the server" },
-                ...doc.credentials.map((c) => ({ value: c.id, label: c.name })),
+                ...doc.credentials.filter(within(share)).map((c) => ({ value: c.id, label: c.name })),
               ]}
               onChange={(credentialId) => gate({ credentialId })}
             />

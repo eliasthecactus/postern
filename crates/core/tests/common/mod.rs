@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "each test binary uses a part of this")]
 
+pub mod team;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -10,7 +12,7 @@ use postern_core::{Clipboard, Core, OpenRequest, Out, Session};
 use serde_json::{Value, json};
 
 /// Answers a prompt the way a person would. `None` closes the dialog.
-type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+pub type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
 pub struct Rig {
     pub core: Arc<Core>,

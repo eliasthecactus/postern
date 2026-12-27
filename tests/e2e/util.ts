@@ -4,8 +4,8 @@ const BRIDGE = "http://127.0.0.1:14310";
 export const PASSWORD = "correct horse battery";
 export const testbed = !!process.env.POSTERN_TESTBED;
 
-export async function api<T = any>(method: string, params: object = {}): Promise<T> {
-  const response = await fetch(`${BRIDGE}/rpc/${method}?token=${process.env.POSTERN_TOKEN}`, {
+export async function api<T = any>(method: string, params: object = {}, bridge = BRIDGE): Promise<T> {
+  const response = await fetch(`${bridge}/rpc/${method}?token=${process.env.POSTERN_TOKEN}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),

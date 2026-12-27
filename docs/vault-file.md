@@ -31,7 +31,7 @@ Put the vault into a folder that your computers share: a network drive, Syncthin
 - If two computers change different things, both changes survive, as long as the file had time to arrive.
 - If both save at the same moment without a connection, your sync service keeps two files. Open the second one and copy over what is missing.
 
-Several people can use one vault like this too. Everyone then has the same password and the same rights.
+This is for the computers of one person. For several people there are [shared vaults](/share/), where everyone has a password, a role and logins of their own.
 
 ## Format
 
@@ -39,7 +39,7 @@ A JSON file with a readable header and an encrypted body.
 
 | Field | Content |
 |---|---|
-| `format`, `version` | `postern-vault`, `1` |
+| `format`, `version` | `postern-vault`, `1`. With shared vaults or platforms it is `2`, and Postern 0.1 does not open it. |
 | `id`, `revision`, `savedAt` | Which vault, and which version of it |
 | `kdf` | Argon2id with its cost and salt |
 | `key` | The data key, encrypted with your master password |

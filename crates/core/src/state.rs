@@ -24,7 +24,8 @@ use crate::{
     prompt::{Field, Prompt, Prompter},
     secret,
     session::{Session, ssh::SshConn},
-    vault::{Vault, write_atomic},
+    share::Shares,
+    vault::{Origin, Vault, write_atomic},
 };
 
 const KEYCHAIN_SERVICE: &str = "io.github.eliasthecactus.postern";
@@ -75,6 +76,7 @@ pub struct Core {
     pam: Mutex<HashMap<String, Arc<PamClient>>>,
     pub(crate) platforms: Mutex<HashMap<String, Arc<PlatformClient>>>,
     pub(crate) imports: Mutex<HashMap<String, crate::import::Imported>>,
+    pub(crate) shares: Shares,
     last_activity: AtomicI64,
 }
 
@@ -83,6 +85,10 @@ pub struct Core {
 pub struct Resolved {
     pub login: Login,
     pub lease: Option<Lease>,
+}
+
+fn foreign(what: &str) -> Error {
+    Error::Invalid(format!("This entry of a shared vault refers to a {what} that is not part of the shared vault."))
 }
 
 impl Core {
@@ -103,6 +109,7 @@ impl Core {
             pam: Mutex::default(),
             platforms: Mutex::default(),
             imports: Mutex::default(),
+            shares: Shares::default(),
             last_activity: AtomicI64::new(now()),
         })
     }
@@ -187,6 +194,7 @@ impl Core {
 
     pub fn lock(&self) {
         *self.vault.write().unwrap() = None;
+        self.shares.stop();
         self.pam.lock().unwrap().clear();
         self.platforms.lock().unwrap().clear();
         self.imports.lock().unwrap().clear();
@@ -269,7 +277,14 @@ impl Core {
 
     /// Changes the document, saves it, and tells the UI to refresh.
     pub fn mutate<T>(&self, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
-        let result = self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.mutate(f)?;
+        let result = self.mutate_from(Origin::Here, f)?;
+        self.shares.wake();
+        Ok(result)
+    }
+
+    /// Takes over what somebody or something else changed.
+    pub(crate) fn mutate_from<T>(&self, origin: Origin, f: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        let result = self.vault.write().unwrap().as_mut().ok_or(Error::Locked)?.mutate_as(origin, f)?;
         (self.emit)("vault-changed", json!({}));
         Ok(result)
     }
@@ -277,6 +292,7 @@ impl Core {
     /// The document as the UI may see it: every secret reduced to "set" or "empty".
     pub fn snapshot(&self) -> Result<Value> {
         let mut view = self.read(|doc| Ok(serde_json::to_value(doc)?))?;
+        crate::share::trim(&mut view);
         secret::redact(&mut view);
         Ok(view)
     }
@@ -309,6 +325,11 @@ impl Core {
                 if let Some(found) = pick(folder) {
                     return Ok(Some(found));
                 }
+                // Whoever may edit a shared vault could otherwise point an entry at a server of theirs and
+                // collect the personal logins that it inherits from the folders around.
+                if folder.is_share_root() {
+                    break;
+                }
                 parent = folder.parent.clone();
             }
             Ok(None)
@@ -316,23 +337,63 @@ impl Core {
     }
 
     pub fn effective_auth(&self, node: &Node) -> Result<Auth> {
-        let found = self.inherited(node, |n| (!matches!(n.auth, Auth::Inherit)).then(|| n.auth.clone()))?;
-        Ok(found.unwrap_or(Auth::None))
+        let found = self.inherited(node, |n| {
+            let shared = n.own_auth.is_none().then(|| n.share.clone()).flatten();
+            (!matches!(n.login(), Auth::Inherit)).then(|| (n.login().clone(), shared))
+        })?;
+        let Some((auth, share)) = found else { return Ok(Auth::None) };
+        self.check_reach(share.as_deref(), &auth)?;
+        Ok(auth)
     }
 
     pub fn effective_via(&self, node: &Node) -> Result<Via> {
-        let found = self.inherited(node, |n| (!matches!(n.via, Via::Inherit)).then(|| n.via.clone()))?;
-        Ok(found.unwrap_or(Via::Direct))
+        let found =
+            self.inherited(node, |n| (!matches!(n.via, Via::Inherit)).then(|| (n.via.clone(), n.share.clone())))?;
+        let Some((via, share)) = found else { return Ok(Via::Direct) };
+        if let Via::Ssh { connection_id } = &via
+            && share.is_some()
+            && self.node(connection_id)?.share != share
+        {
+            return Err(foreign("jump host"));
+        }
+        Ok(via)
     }
 
-    pub fn credential_login(&self, id: &str) -> Result<CredentialSource> {
+    /// An entry of a shared vault uses only credentials that are in it too. Otherwise someone who may edit
+    /// it, and knows the id of a personal credential, could have it sent to a server of theirs.
+    pub fn check_reach(&self, share: Option<&str>, auth: &Auth) -> Result<()> {
+        let Some(share) = share else { return Ok(()) };
         self.read(|doc| {
-            let found = doc.credentials.iter().find(|c| c.id == id);
-            found.map(|c| c.source.clone()).ok_or_else(|| Error::NotFound("The saved credential".into()))
+            let home = match auth {
+                Auth::Saved { credential_id } => {
+                    doc.credentials.iter().find(|c| c.id == *credential_id).map(|c| &c.share)
+                }
+                Auth::Pam { secret } => doc.providers.iter().find(|p| p.id == secret.provider_id).map(|p| &p.share),
+                _ => None,
+            };
+            if home.is_some_and(|home| home.as_deref() != Some(share)) { Err(foreign("credential")) } else { Ok(()) }
         })
     }
 
+    pub fn credential_login(&self, id: &str) -> Result<CredentialSource> {
+        let found = self.read(|doc| {
+            let found = doc.credentials.iter().find(|c| c.id == id);
+            found.cloned().ok_or_else(|| Error::NotFound("The saved credential".into()))
+        })?;
+        if let CredentialSource::Pam { secret } = &found.source {
+            self.check_reach(found.share.as_deref(), &Auth::Pam { secret: secret.clone() })?;
+        }
+        Ok(found.source)
+    }
+
+    /// The login for a connection that is being made now.
     pub async fn resolve_login(&self, node: &Node, session: Option<&str>) -> Result<Resolved> {
+        self.agree(node, false, session, false).await?;
+        self.stored_login(node, session).await
+    }
+
+    /// The same for ourselves, who may see it in any case.
+    pub async fn stored_login(&self, node: &Node, session: Option<&str>) -> Result<Resolved> {
         self.resolve_auth(&self.effective_auth(node)?, &node.name, node.protocol == Protocol::Rdp, session).await
     }
 

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/devbridge", "src-tauri"]
+members = ["crates/core", "crates/devbridge", "crates/server", "crates/share", "src-tauri"]
 default-members = ["crates/core", "src-tauri"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -13,6 +13,7 @@ homepage = "https://eliasthecactus.github.io/postern/"
 
 [workspace.dependencies]
 postern-core = { path = "crates/core" }
+postern-share = { path = "crates/share" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "process"] }
